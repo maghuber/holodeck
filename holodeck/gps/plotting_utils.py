@@ -44,15 +44,15 @@ def sam_hard(env_pars, shape=40):
     rchar = (10.0**env_pars["hard_rchar"]) * PC
     mmb_amp = (10.0**env_pars["mmb_amp"]) * MSOL
 
-    gndf =  holo.sam.GSMF_Schechter(phi0=env_pars["gsmf_phi0"])
+    gsmf = holo.sam.GSMF_Schechter(phi0=env_pars["gsmf_phi0"])
     gpf = holo.sam.GPF_Power_Law()
     gmt = holo.sam.GMT_Power_Law()
-    relation =  holo.host_relations.MMBulge_KH2013(mamp=mmb_amp)
+    mmbulge = holo.host_relations.MMBulge_KH2013(mamp=mmb_amp)
 
-    sam = holo.sam.Semi_Analytic_Model(gndf=gndf,
+    sam = holo.sam.Semi_Analytic_Model(gsmf=gsmf,
                                        gpf=gpf,
                                        gmt=gmt,
-                                       relation=relation,
+                                       mmbulge=mmbulge,
                                        shape=shape)
 
     hard = holo.hardening.Fixed_Time.from_sam(

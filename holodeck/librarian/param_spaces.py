@@ -1,11 +1,10 @@
 """Parameter-Space definitions for holodeck libraries."""
 
-from unittest.mock import DEFAULT
 
 import numpy as np
 from scipy.interpolate import PchipInterpolator
 import holodeck as holo
-from holodeck.constants import GYR, PC, MSOL, KMPERSEC, SPLC
+from holodeck.constants import GYR, PC, MSOL, YR, NG20_PTA_DUR, KMPERSEC
 from holodeck.librarian.lib_tools import _Param_Space, PD_Uniform, PD_Normal, PD_Uniform_Log, PD_MVNormal, PD_2D_Uniform_Variable_Ymin
 
 
@@ -91,16 +90,15 @@ class PS_Test(_Param_Space):
     def _init_sam(self, sam_shape, params):
 
         # Schechter Galaxy Stellar-Mass Function
-
-        gndf = holo.sams.GSMF_Schechter(
-            phi0=params['gsmf_phi0_log10'],
-            phiz=params['gsmf_phiz'],
-            mchar0_log10=params['gsmf_mchar0_log10'],
-            mcharz=params['gsmf_mcharz'],
-            alpha0=params['gsmf_alpha0'],
-            alphaz=params['gsmf_alphaz'],
+        gsmf = holo.sams.GSMF_Schechter(
+            phi0=params["gsmf_phi0_log10"],
+            phiz=params["gsmf_phiz"],
+            mchar0_log10=params["gsmf_mchar0_log10"],
+            mcharz=params["gsmf_mcharz"],
+            alpha0=params["gsmf_alpha0"],
+            alphaz=params["gsmf_alphaz"],
         )
-        
+
         # Illustris Galaxy Merger Rate
         gmr = holo.sams.GMR_Illustris(
             norm0_log10=params["gmr_norm0_log10"],
@@ -119,16 +117,18 @@ class PS_Test(_Param_Space):
         # the M-Mbulge class itself is defined such that the normalization is in units of grams.
         # This is a very easy place to make mistakes, and so any/all units (and particularly unit
         # conversions) should be described carefully in docstrings.
-
-        relation = holo.host_relations.MMBulge_KH2013(
-            mamp=params['mmb_mamp']*MSOL,
-            mplaw=params['mmb_plaw'],
-            scatter_dex=params['mmb_scatter_dex'],
+        mmbulge = holo.host_relations.MMBulge_KH2013(
+            mamp=params["mmb_mamp"] * MSOL,
+            mplaw=params["mmb_plaw"],
+            scatter_dex=params["mmb_scatter_dex"],
         )
 
         sam = holo.sams.Semi_Analytic_Model(
-            gndf=gndf, gmr=gmr, relation=relation, shape=sam_shape, log=self._log,
-
+            gsmf=gsmf,
+            gmr=gmr,
+            mmbulge=mmbulge,
+            shape=sam_shape,
+            log=self._log,
         )
         return sam
 
@@ -218,7 +218,7 @@ class _PS_Astro_Strong(_Param_Space):
             params["gsmf_log10_mstar_z1"],
             params["gsmf_log10_mstar_z2"],
         ]
-        gndf = holo.sams.GSMF_Double_Schechter(
+        gsmf = holo.sams.GSMF_Double_Schechter(
             log10_phi1=log10_phi_one,
             log10_phi2=log10_phi_two,
             log10_mstar=log10_mstar,
@@ -246,18 +246,19 @@ class _PS_Astro_Strong(_Param_Space):
             mstar_char_log10=params["bf_mstar_crit"],
             width_dex=params["bf_width_dex"],
         )
-
-        relation = holo.host_relations.MMBulge_KH2013(
-            mamp_log10=params['mmb_mamp_log10'],
-            mplaw=params['mmb_plaw'],
-            scatter_dex=params['mmb_scatter_dex'],
+        mmbulge = holo.host_relations.MMBulge_KH2013(
+            mamp_log10=params["mmb_mamp_log10"],
+            mplaw=params["mmb_plaw"],
+            scatter_dex=params["mmb_scatter_dex"],
             bulge_frac=bulge_frac,
         )
 
         sam = holo.sams.Semi_Analytic_Model(
-
-            gndf=gndf, gmr=gmr, relation=relation, shape=sam_shape, log=self._log,
-
+            gsmf=gsmf,
+            gmr=gmr,
+            mmbulge=mmbulge,
+            shape=sam_shape,
+            log=self._log,
         )
         return sam
 
@@ -334,7 +335,7 @@ class _PS_Astro_Strong_MSigma(_Param_Space):
         
         relation = holo.host_relations.MSigma_DN2019(
             mamp=10**params['ms_mamp'] * MSOL,
-            mplaw=params['ms_plaw'],
+            sigma_plaw=params['ms_plaw'],
             scatter_dex=params['ms_scatter_dex'],
         )
 
@@ -353,41 +354,6 @@ class _PS_Astro_Strong_MSigma(_Param_Space):
             gamma_outer=params['hard_gamma_outer'],
         )
         return hard
-
-class PS_Astro_Strong_MSigma_All(_PS_Astro_Strong_MSigma):
-
-    def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
-        parameters = [
-            # Hardening model (phenom 2PL)
-            PD_Uniform("hard_time", 0.1, 11.0, default=3.0),   # [Gyr]
-            PD_Uniform("hard_gamma_inner", -2.0, +0.0, default=-1.0),
-            PD_Uniform("hard_rchar", 2.0, 20.0, default=10.0),    # [pc]
-
-            # VDF
-            PD_Normal('vdf_phistar0', 24.736*1e-2, 8.376*1e-2),   # 24.736 ± 8.376 [1/(10^2 Mpc^3)]
-            PD_Normal('vdf_phistar1', 11*1e-3, 8.5*1e-3),   # 11 [-5, +12] [1/(10^3 Mpc^3)]
-            PD_Normal('vdf_sigstar0', 140.96, 7.09),   # 140.96 ± 7.09
-            PD_Normal('vdf_sigstar1', 156, 44.5),   # 156 [-60, +29]
-            PD_Normal('vdf_alpha0', 0.07, 0.02),   # 0.07 ± 0.02
-            PD_Normal('vdf_alpha1', 0.8, 0.95),   # 0.8 [-0.5, +1.4]
-            PD_Normal('vdf_beta0', 2.22, 0.13),   # 2.22 ± 0.13
-            PD_Normal('vdf_beta1', 2.19, 0.51),   # 2.19 [-0.57, +0.45]
-
-            # GMRs
-            PD_Normal('gmr_fpairz', +0.8, 0.02),              # +0.8 ± 0.02   
-
-            # MSigma
-            # From [DN2019]_
-            PD_Normal('ms_mamp', 8.30, 0.05),              # 8.30 ± 0.05  [log10(M/Msol)]
-            PD_Normal('ms_plaw', 5.07, 0.27),                    # 5.07 ± 0.27
-            # Extra
-            PD_Normal('ms_scatter_dex', 0.42, 0.04),             # 0.42 ± 0.04
-        ]
-        _Param_Space.__init__(
-            self, parameters,
-            log=log, nsamples=nsamples, sam_shape=sam_shape, seed=seed,
-        )
-        return
 
 class PS_Astro_Strong_All(_PS_Astro_Strong):
     def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
@@ -435,6 +401,41 @@ class PS_Astro_Strong_All(_PS_Astro_Strong):
             nsamples=nsamples,
             sam_shape=sam_shape,
             seed=seed,
+        )
+        return
+
+class PS_Astro_Strong_MSigma_All(_PS_Astro_Strong_MSigma):
+
+    def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
+        parameters = [
+            # Hardening model (phenom 2PL)
+            PD_Uniform("hard_time", 0.1, 11.0, default=3.0),   # [Gyr]
+            PD_Uniform("hard_gamma_inner", -2.0, +0.0, default=-1.0),
+            PD_Uniform("hard_rchar", 2.0, 20.0, default=10.0),    # [pc]
+
+            # VDF
+            PD_Normal('vdf_phistar0', 24.736*1e-2, 8.376*1e-2),   # 24.736 ± 8.376 [1/(10^2 Mpc^3)]
+            PD_Normal('vdf_phistar1', 11*1e-3, 8.5*1e-3),   # 11 [-5, +12] [1/(10^3 Mpc^3)]
+            PD_Normal('vdf_sigstar0', 140.96, 7.09),   # 140.96 ± 7.09
+            PD_Normal('vdf_sigstar1', 156, 44.5),   # 156 [-60, +29]
+            PD_Normal('vdf_alpha0', 0.07, 0.02),   # 0.07 ± 0.02
+            PD_Normal('vdf_alpha1', 0.8, 0.95),   # 0.8 [-0.5, +1.4]
+            PD_Normal('vdf_beta0', 2.22, 0.13),   # 2.22 ± 0.13
+            PD_Normal('vdf_beta1', 2.19, 0.51),   # 2.19 [-0.57, +0.45]
+
+            # GMRs
+            PD_Normal('gmr_fpairz', +0.8, 0.02),              # +0.8 ± 0.02   
+
+            # MSigma
+            # From [DN2019]_
+            PD_Normal('ms_mamp', 8.30, 0.05),              # 8.30 ± 0.05  [log10(M/Msol)]
+            PD_Normal('ms_plaw', 5.07, 0.27),                    # 5.07 ± 0.27
+            # Extra
+            PD_Normal('ms_scatter_dex', 0.42, 0.04),             # 0.42 ± 0.04
+        ]
+        _Param_Space.__init__(
+            self, parameters,
+            log=log, nsamples=nsamples, sam_shape=sam_shape, seed=seed,
         )
         return
 
@@ -764,6 +765,7 @@ class PS_Astro_Strong_MMBulge(_PS_Astro_Strong):
         )
         return
 
+
 class PS_Test_Astro_Strong_Covariant_MMBulge(_PS_Astro_Strong):
     """
     Test Parameter Space derived from PS_Astro_Strong, demonstrating a
@@ -888,9 +890,8 @@ class _PS_ClassicPlusBIO_NoLims(_Param_Space):
         mmb_scatter_dex=0.3,
     )
 
-    @classmethod
-    def _init_sam(cls, sam_shape, params):
-        gndf = holo.sams.GSMF_Schechter(
+    def _init_sam(self, sam_shape, params):
+        gsmf = holo.sams.GSMF_Schechter(
             phi0=params['gsmf_phi0_log10'],
             phiz=params['gsmf_phiz'],
             mchar0_log10=params['gsmf_mchar0_log10'],
@@ -911,20 +912,19 @@ class _PS_ClassicPlusBIO_NoLims(_Param_Space):
             qgamma=params['gmt_qgamma'],
             zbeta=params['gmt_zbeta'],
         )
-        relation = holo.host_relations.MMBulge_KH2013(
+        mmbulge = holo.host_relations.MMBulge_KH2013(
             mamp_log10=params['mmb_mamp_log10'],
             mplaw=params['mmb_plaw'],
             scatter_dex=params['mmb_scatter_dex'],
         )
 
         sam = holo.sams.Semi_Analytic_Model(
-            gndf=gndf, gpf=gpf, gmt=gmt, relation=relation,
+            gsmf=gsmf, gpf=gpf, gmt=gmt, mmbulge=mmbulge,
             shape=sam_shape,
         )
         return sam
 
-    @classmethod
-    def _init_hard(cls, sam, params):
+    def _init_hard(self, sam, params):
         hard = holo.hardening.FixedOuterTime_InnerPL_SAM(
             sam,
             outer_time=params['hard_outer_time']*GYR,
@@ -1005,9 +1005,8 @@ class _PS_ClassicPlusBIO_WithLims(_Param_Space):
         mmb_scatter_dex=0.3,
     )
 
-    @classmethod
-    def _init_sam(cls, sam_shape, params):
-        gndf = holo.sams.GSMF_Schechter(
+    def _init_sam(self, sam_shape, params):
+        gsmf = holo.sams.GSMF_Schechter(
             phi0=params['gsmf_phi0_log10'],
             phiz=params['gsmf_phiz'],
             mchar0_log10=params['gsmf_mchar0_log10'],
@@ -1028,20 +1027,19 @@ class _PS_ClassicPlusBIO_WithLims(_Param_Space):
             qgamma=params['gmt_qgamma'],
             zbeta=params['gmt_zbeta'],
         )
-        relation = holo.host_relations.MMBulge_KH2013(
+        mmbulge = holo.host_relations.MMBulge_KH2013(
             mamp_log10=params['mmb_mamp_log10'],
             mplaw=params['mmb_plaw'],
             scatter_dex=params['mmb_scatter_dex'],
         )
 
         sam = holo.sams.Semi_Analytic_Model(
-            gndf=gndf, gpf=gpf, gmt=gmt, relation=relation,
+            gsmf=gsmf, gpf=gpf, gmt=gmt, mmbulge=mmbulge,
             shape=sam_shape,
         )
         return sam
 
-    @classmethod
-    def _init_hard(cls, sam, params):
+    def _init_hard(self, sam, params):
         hard = holo.hardening.FixedOuterTime_InnerPL_SAM(
             sam,
             outer_time=params['hard_outer_time']*GYR,
@@ -1066,8 +1064,8 @@ class PS_ClassicPlusBIO_Hard_Uniform(_PS_ClassicPlusBIO_WithLims):
     def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
 
         # NOTE: these values should match the ranges and shapes used in the SAM!
-        self.mtot_for_nuin_lims = (1.0e4*MSOL, 1.0e12*MSOL, 91)
-        self.mrat_for_nuin_lims = (1e-3, 1.0, 81)
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
 
         parameters = [
             PD_Uniform("gsmf_phi0_log10", -3.5, -1.5),
@@ -1077,7 +1075,7 @@ class PS_ClassicPlusBIO_Hard_Uniform(_PS_ClassicPlusBIO_WithLims):
             PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
                                        0.778, 4.0, # [log10(Rg)] (lower bound 0.778 is rISCO=6Rg)
                                        -4.0, +4.0, # largest allowed range of nu_inner
-                                       utils.create_nuin_min_interp, self.DEFAULTS,
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
                                        mtot=self.mtot_for_nuin_lims, 
                                        mrat=self.mrat_for_nuin_lims)
         ]
@@ -1108,8 +1106,8 @@ class PS_ClassicPlusBIO_HardTauOut3_Uniform(_PS_ClassicPlusBIO_WithLims):
     def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
 
         # NOTE: these values should match the ranges and shapes used in the SAM!
-        self.mtot_for_nuin_lims = (1.0e4*MSOL, 1.0e12*MSOL, 91)
-        self.mrat_for_nuin_lims = (1e-3, 1.0, 81)
+        self.mtot_for_nuin_lims =  holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
 
         parameters = [
             PD_Uniform("gsmf_phi0_log10", -3.5, -1.5),
@@ -1119,7 +1117,7 @@ class PS_ClassicPlusBIO_HardTauOut3_Uniform(_PS_ClassicPlusBIO_WithLims):
             PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
                                        0.778, 4.0, # [log10(Rg)] (lower bound 0.778 is rISCO=6Rg)
                                        -4.0, +4.0, # largest allowed range of nu_inner
-                                       utils.create_nuin_min_interp, self.DEFAULTS,
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
                                        mtot=self.mtot_for_nuin_lims, 
                                        mrat=self.mrat_for_nuin_lims)
         ]
@@ -1147,8 +1145,8 @@ class PS_ClassicPlusBIO_Hard3Par_Uniform(_PS_ClassicPlusBIO_WithLims):
     def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
 
         # NOTE: these values should match the ranges and shapes used in the SAM!
-        self.mtot_for_nuin_lims = (1.0e4*MSOL, 1.0e12*MSOL, 91)
-        self.mrat_for_nuin_lims = (1e-3, 1.0, 81)
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
 
         parameters = [
             PD_Uniform("gsmf_phi0_log10", -3.5, -1.5),
@@ -1158,7 +1156,7 @@ class PS_ClassicPlusBIO_Hard3Par_Uniform(_PS_ClassicPlusBIO_WithLims):
             PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
                                        0.778, 4.0, # [log10(Rg)] (lower bound 0.778 is rISCO=6Rg)
                                        -4.0, +4.0, # largest allowed range of nu_inner
-                                       utils.create_nuin_min_interp, self.DEFAULTS,
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
                                        mtot=self.mtot_for_nuin_lims, 
                                        mrat=self.mrat_for_nuin_lims),
             PD_Uniform("hard_outer_time", 0.1, 11.0),
@@ -1187,14 +1185,14 @@ class PS_ClassicPlusBIO_Astro_Extended(_PS_ClassicPlusBIO_WithLims):
     def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
 
         # NOTE: these values should match the ranges and shapes used in the SAM!
-        self.mtot_for_nuin_lims = (1.0e4*MSOL, 1.0e12*MSOL, 91)
-        self.mrat_for_nuin_lims = (1e-3, 1.0, 81)
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
 
         parameters = [
             PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
                                        0.778, 4.0, # [log10(Rg)] (lower bound 0.778 is rISCO=6Rg)
                                        -4.0, +4.0, # largest allowed range of nu_inner
-                                       holo.utils.create_nuin_min_interp, self.DEFAULTS,
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
                                        mtot=self.mtot_for_nuin_lims, 
                                        mrat=self.mrat_for_nuin_lims),
             # from `sam-parameters.ipynb` fits to [Tomczak+2014] with 4x stdev values
@@ -1226,14 +1224,14 @@ class PS_ClassicPlusBIO_Astro(_PS_ClassicPlusBIO_WithLims):
     def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
 
         # NOTE: these values should match the ranges and shapes used in the SAM!
-        self.mtot_for_nuin_lims = (1.0e4*MSOL, 1.0e12*MSOL, 91)
-        self.mrat_for_nuin_lims = (1e-3, 1.0, 81)
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
 
         parameters = [
             PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
                                        0.778, 4.0, # [log10(Rg)] (lower bound 0.778 is rISCO=6Rg)
                                        -4.0, +4.0, # largest allowed range of nu_inner
-                                       holo.utils.create_nuin_min_interp, self.DEFAULTS,
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
                                        mtot=self.mtot_for_nuin_lims, 
                                        mrat=self.mrat_for_nuin_lims),
             # from `sam-parameters.ipynb` fits to [Tomczak+2014] with 4x stdev values
@@ -1319,7 +1317,7 @@ class _PS_AstroStrongBIO(_Param_Space):
             params["gsmf_log10_mstar_z1"],
             params["gsmf_log10_mstar_z2"],
         ]
-        gndf = holo.sams.GSMF_Double_Schechter(
+        gsmf = holo.sams.GSMF_Double_Schechter(
             log10_phi1=log10_phi_one,
             log10_phi2=log10_phi_two,
             log10_mstar=log10_mstar,
@@ -1347,7 +1345,7 @@ class _PS_AstroStrongBIO(_Param_Space):
             mstar_char_log10=params["bf_mstar_crit"],
             width_dex=params["bf_width_dex"],
         )
-        relation = holo.host_relations.MMBulge_KH2013(
+        mmbulge = holo.host_relations.MMBulge_KH2013(
             mamp_log10=params["mmb_mamp_log10"],
             mplaw=params["mmb_plaw"],
             scatter_dex=params["mmb_scatter_dex"],
@@ -1355,16 +1353,15 @@ class _PS_AstroStrongBIO(_Param_Space):
         )
 
         sam = holo.sams.Semi_Analytic_Model(
-            gndf=gndf,
+            gsmf=gsmf,
             gmr=gmr,
-            relation=relation,
+            mmbulge=mmbulge,
             shape=sam_shape,
             log=self._log,
         )
         return sam
 
-    @classmethod
-    def _init_hard(cls, sam, params):
+    def _init_hard(self, sam, params):
         hard = holo.hardening.FixedOuterTime_InnerPL_SAM(
             sam,
             outer_time=params['hard_outer_time']*GYR,
@@ -1377,21 +1374,23 @@ class _PS_AstroStrongBIO(_Param_Space):
             enforce_physical_params=True,
         )
         return hard
+
+    
     
 
 class PS_AstroStrongBIO_Hard(_PS_AstroStrongBIO):
     def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
 
         # NOTE: these values should match the ranges and shapes used in the SAM!
-        self.mtot_for_nuin_lims = (1.0e4*MSOL, 1.0e12*MSOL, 91)
-        self.mrat_for_nuin_lims = (1e-3, 1.0, 81)
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
 
         parameters = [
             # Inside-out hardening
             PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
                                        0.778, 4.0, # [log10(Rg)] (lower bound 0.778 is rISCO=6Rg)
                                        -4.0, +4.0, # largest allowed range of nu_inner
-                                       holo.utils.create_nuin_min_interp, self.DEFAULTS,
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
                                        mtot=self.mtot_for_nuin_lims, 
                                        mrat=self.mrat_for_nuin_lims),
             PD_Uniform("hard_outer_time", 0.1, 11.0),
@@ -1419,7 +1418,7 @@ class PS_AstroStrongBIO_Covariant_All(_PS_AstroStrongBIO):
             PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
                                        0.778, 4.0, # [log10(Rg)] (lower bound 0.778 is rISCO=6Rg)
                                        -4.0, +4.0, # largest allowed range of nu_inner
-                                       holo.utils.create_nuin_min_interp, self.DEFAULTS,
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
                                        mtot=self.mtot_for_nuin_lims, 
                                        mrat=self.mrat_for_nuin_lims),
             PD_Uniform("hard_outer_time", 0.1, 11.0),
@@ -1460,15 +1459,15 @@ class PS_AstroStrongBIO_Hard_MMbulge_Covariant_GSMF(_PS_AstroStrongBIO):
     def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
 
         # NOTE: these values should match the ranges and shapes used in the SAM!
-        self.mtot_for_nuin_lims = (1.0e4*MSOL, 1.0e12*MSOL, 91)
-        self.mrat_for_nuin_lims = (1e-3, 1.0, 81)
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
 
         parameters = [
             # Inside-out hardening
             PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
                                        0.778, 4.0, # [log10(Rg)] (lower bound 0.778 is rISCO=6Rg)
                                        -4.0, +4.0, # largest allowed range of nu_inner
-                                       holo.utils.create_nuin_min_interp, self.DEFAULTS,
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
                                        mtot=self.mtot_for_nuin_lims, 
                                        mrat=self.mrat_for_nuin_lims),
             # GSMF
@@ -1489,12 +1488,644 @@ class PS_AstroStrongBIO_Hard_MMbulge_Covariant_GSMF(_PS_AstroStrongBIO):
         return
 
 
+
+# ==============================================================================
+# ====    NG20 Flagship / Fiducial Parameter Spaces    ====
+# ==============================================================================
+
+
+class _PS_NG20_Base(_Param_Space):
+    """Base parameter space class for NANOGrav 20-year (NG20) astrophysical modeling.
+
+    Components:
+    - Blecha Inside-Out (BIO) Hardening (`FixedOuterTime_InnerPL_SAM`, Model 0, with physical limits on hard_nu_inner)
+    - Double-Schechter GSMF with Leja+2020 11-D covariance matrix
+    - Illustris Galaxy Merger Rate (`GMR_Illustris`, Rodriguez-Gomez+2015)
+    - Kormendy & Ho (2013) M-Mbulge with Matt et al. (2026a) redshift-evolving amplitude
+    """
+
+    __version__ = "1.0"
+
+    DEFAULTS = dict(
+        # BIO Hardening (FixedOuterTime_InnerPL_SAM) - Model 0
+        hard_inner_model_type=0,
+        hard_outer_time=1.0,  # [Gyr]
+        hard_nu_inner=0.0,       
+        hard_r_gw_crit_9_log10=2.5,     # [log10(Rg)]
+        hard_alpha_gw_crit=-0.25,
+        hard_beta_gw_crit=+0.25,
+        hard_gw_crit_units="rg",
+        hard_rchar_9=0.1,             # [pc] 
+        hard_alpha_char=-2.0/3.0,
+        hard_dadt_rchar=None,    # unused for Model 0
+        fobs_min=0.5/(NG20_PTA_DUR*YR),        # [Hz]
+
+        # Galaxy stellar-mass Function (``GSMF_Double_Schechter``)
+        # Parameters based on conversions from [Leja2020]_
+        gsmf_log10_phi_one_z0=-2.386,
+        gsmf_log10_phi_one_z1=-0.259,
+        gsmf_log10_phi_one_z2=-0.110,
+        gsmf_log10_phi_two_z0=-2.821,
+        gsmf_log10_phi_two_z1=-0.368,
+        gsmf_log10_phi_two_z2=+0.046,
+        gsmf_log10_mstar_z0=+10.765,
+        gsmf_log10_mstar_z1=+0.130,
+        gsmf_log10_mstar_z2=-0.034,
+        gsmf_alpha_one=-0.278,
+        gsmf_alpha_two=-1.479,
+
+        # Galaxy merger rate (``GMR_Illustris``)
+        # Parameters from [Rodriguez-Gomez2015]_
+        gmr_norm0_log10=-2.2287,  # -2.2287 ± 0.0045    A0 [log10(A*Gyr)]
+        gmr_normz=+2.4644,  # +2.4644 ± 0.0128    eta
+        gmr_malpha0=+0.2241,  # +0.2241 ± 0.0038    alpha0
+        gmr_malphaz=-1.1759,  # -1.1759 ± 0.0316    alpha1
+        gmr_mdelta0=+0.7668,  # +0.7668 ± 0.0202    delta0
+        gmr_mdeltaz=-0.4695,  # -0.4695 ± 0.0440    delta1
+        gmr_qgamma0=-1.2595,  # -1.2595 ± 0.0026    beta0
+        gmr_qgammaz=+0.0611,  # +0.0611 ± 0.0021    beta1
+        gmr_qgammam=-0.0477,  # -0.0477 ± 0.0013    gamma
+
+        # M-MBulge Relationship (``MMBulge_Redshift_KH2013``)
+        # Kormendy & Ho (2013) z=0 plus Matt et al. (2026a) redshift evolution
+        mmb_mamp_log10=8.69,  # 8.69 ± 0.05 [log10(M/Msol)]
+        mmb_plaw=1.17,  # 1.17 ± 0.08
+        mmb_scatter_dex=0.28,  # 0.28 ± 0.05
+        mmb_zplaw_amp=0.0,  # Redshift power-law exponent on normalization (Matt et al.)
+        mmb_zplaw_slope=0.0, # Redshift power-law exponent on slope (Matt et al.)
+        mmb_zplaw_scatter=0.0, # Redshift power-law exponent on scatter (Matt et al.)
+
+        # Bulge fraction (``BF_Sigmoid``)
+        bf_frac_lo=0.4,
+        bf_frac_hi=0.8,
+        bf_mstar_crit=11.0,  # [log10(M_star/M_Sol)]
+        bf_width_dex=1.0,  # [dex]
+    )
+
+    def _init_sam(self, sam_shape, params):
+        log10_phi_one = [
+            params["gsmf_log10_phi_one_z0"],
+            params["gsmf_log10_phi_one_z1"],
+            params["gsmf_log10_phi_one_z2"],
+        ]
+        log10_phi_two = [
+            params["gsmf_log10_phi_two_z0"],
+            params["gsmf_log10_phi_two_z1"],
+            params["gsmf_log10_phi_two_z2"],
+        ]
+        log10_mstar = [
+            params["gsmf_log10_mstar_z0"],
+            params["gsmf_log10_mstar_z1"],
+            params["gsmf_log10_mstar_z2"],
+        ]
+        gsmf = holo.sams.GSMF_Double_Schechter(
+            log10_phi1=log10_phi_one,
+            log10_phi2=log10_phi_two,
+            log10_mstar=log10_mstar,
+            alpha1=params["gsmf_alpha_one"],
+            alpha2=params["gsmf_alpha_two"],
+        )
+
+        # Illustris Galaxy Merger Rate
+        gmr = holo.sams.GMR_Illustris(
+            norm0_log10=params["gmr_norm0_log10"],
+            normz=params["gmr_normz"],
+            malpha0=params["gmr_malpha0"],
+            malphaz=params["gmr_malphaz"],
+            mdelta0=params["gmr_mdelta0"],
+            mdeltaz=params["gmr_mdeltaz"],
+            qgamma0=params["gmr_qgamma0"],
+            qgammaz=params["gmr_qgammaz"],
+            qgammam=params["gmr_qgammam"],
+        )
+
+        # Mbh-MBulge relationship (and bulge-fractions)
+        bulge_frac = holo.host_relations.BF_Sigmoid(
+            bulge_frac_lo=params["bf_frac_lo"],
+            bulge_frac_hi=params["bf_frac_hi"],
+            mstar_char_log10=params["bf_mstar_crit"],
+            width_dex=params["bf_width_dex"],
+        )
+        mmbulge = holo.host_relations.MMBulge_Redshift_KH2013(
+            mamp_log10=params["mmb_mamp_log10"],
+            mplaw=params["mmb_plaw"],
+            scatter_dex=params["mmb_scatter_dex"],
+            zplaw_amp=params["mmb_zplaw_amp"],
+            zplaw_scatter=params["mmb_zplaw_scatter"],
+            zplaw_slope=params["mmb_zplaw_slope"],
+            bulge_frac=bulge_frac,
+        )
+
+        sam = holo.sams.Semi_Analytic_Model(
+            gsmf=gsmf,
+            gmr=gmr,
+            mmbulge=mmbulge,
+            shape=sam_shape,
+            log=self._log,
+        )
+        return sam
+
+    def _init_hard(self, sam, params):
+        hard = holo.hardening.FixedOuterTime_InnerPL_SAM(
+            sam,
+            inner_model_type=int(params.get("hard_inner_model_type", 0)),
+            outer_time=params["hard_outer_time"] * GYR,
+            nu_inner=params.get("hard_nu_inner",0.0),
+            r_gw_crit_9=np.power(10.0, params.get("hard_r_gw_crit_9_log10",2.5)),
+            alpha_gw_crit=params.get("hard_alpha_gw_crit", -0.25),
+            beta_gw_crit=params.get("hard_beta_gw_crit", +0.25),
+            gw_crit_units=params.get("hard_gw_crit_units", "rg"),
+            rchar_9=params.get("hard_rchar_9",0.1) * PC,
+            alpha_char=params.get("hard_alpha_char", -2.0 / 3.0),
+            dadt_rchar=params.get("hard_dadt_rchar",None),
+            fobs_min=params.get("fobs_min",0.5/(NG20_PTA_DUR*YR)),
+            enforce_physical_params=True,
+        )
+        return hard
+    
+    
+class PS_NG20_Fiducial(_PS_NG20_Base):
+    """NG20 Fiducial Parameter Space for Astrophysical Interpretation.
+
+    In addition to parameters that use astro-informed priors with means and uncertainties from 
+    empirical EM data, parameters are varied that control binary hardening and the redshift 
+    evolution of the M-Mbulge normalization (with uniform priors).
+
+    Components:
+    - Blecha (2026) Inside-Out (BIO) Hardening (`FixedOuterTime_InnerPL_SAM`, Model 0)
+    - Double-Schechter GSMF with Leja+2020 11-D covariance matrix (`PD_MVNormal`)
+    - Illustris Galaxy Merger Rate (`GMR_Illustris`)
+    - Kormendy & Ho (2013) M-Mbulge with Matt et al. (2026a) redshift-evolving amplitude
+    """
+
+    def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
+
+        # NOTE: the ranges should match those in SAM, and shapes should 
+        # not be smaller than SAM shape for robust interpolation
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
+        
+        parameters = [
+            # Hardening model (BIO-hardening / FixedOuterTime_InnerPL_SAM)
+            PD_Uniform("hard_outer_time", 0.1, 10.0, default=1.0),  # [Gyr]
+            PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
+                                       0.778, 4.0, # [log10(Rg)] (0.778 is rISCO=6Rg)
+                                       -4.0, +4.0, # largest allowed range of nu_inner
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
+                                       mtot=self.mtot_for_nuin_lims, 
+                                       mrat=self.mrat_for_nuin_lims),            
+            # GSMF (Leja+2020 11-D Covariance)
+            PD_MVNormal(GSMF_COV_NAMES, GSMF_COV_MEANS, np.array(GSMF_COV_MATRIX)),
+            # GMR (Illustris)
+            PD_Normal("gmr_norm0_log10", -2.2287, 0.0045),
+            PD_Normal("gmr_normz", +2.4644, 0.0128),
+            PD_Normal("gmr_malpha0", +0.2241, 0.0038),
+            PD_Normal("gmr_malphaz", -1.1759, 0.0316),
+            PD_Normal("gmr_mdelta0", +0.7668, 0.0202),
+            PD_Normal("gmr_mdeltaz", -0.4695, 0.0440),
+            PD_Normal("gmr_qgamma0", -1.2595, 0.0026),
+            PD_Normal("gmr_qgammaz", +0.0611, 0.0021),
+            PD_Normal("gmr_qgammam", -0.0477, 0.0013),
+            # MMBulge (KH2013 + Matt et al. redshift evolution)
+            PD_Normal("mmb_mamp_log10", 8.69, 0.05),
+            PD_Normal("mmb_plaw", 1.17, 0.08),
+            PD_Normal("mmb_scatter_dex", 0.28, 0.05),
+            PD_Uniform("mmb_zplaw_amp", -2.0, +2.0, default=0.0),
+        ]
+        _Param_Space.__init__(
+            self,
+            parameters,
+            log=log,
+            nsamples=nsamples,
+            sam_shape=sam_shape,
+            seed=seed,
+        )
+        return
+    
+class PS_NG20_Fiducial_Hard(_PS_NG20_Base):
+    """NG20 'Hard' Fiducial Parameter Space for Astrophysical Interpretation.
+
+    In addition to parameters that use astro-informed priors with means and uncertainties from 
+    empirical EM data, parameters are varied that control binary hardening (with uniform priors).
+
+    Components:
+    - Blecha (2026) Inside-Out (BIO) Hardening (`FixedOuterTime_InnerPL_SAM`, Model 0)
+    - Double-Schechter GSMF with Leja+2020 11-D covariance matrix (`PD_MVNormal`)
+    - Illustris Galaxy Merger Rate (`GMR_Illustris`)
+    - Kormendy & Ho (2013) M-Mbulge with no redshift evolution
+    """
+
+    def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
+
+        # NOTE: the ranges should match those in SAM, and shapes should 
+        # not be smaller than SAM shape for robust interpolation
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
+        
+        parameters = [
+            # Hardening model (BIO-hardening / FixedOuterTime_InnerPL_SAM)
+            PD_Uniform("hard_outer_time", 0.1, 10.0, default=1.0),  # [Gyr]
+            PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
+                                       0.778, 4.0, # [log10(Rg)] (0.778 is rISCO=6Rg)
+                                       -4.0, +4.0, # largest allowed range of nu_inner
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
+                                       mtot=self.mtot_for_nuin_lims, 
+                                       mrat=self.mrat_for_nuin_lims),            
+            # GSMF (Leja+2020 11-D Covariance)
+            PD_MVNormal(GSMF_COV_NAMES, GSMF_COV_MEANS, np.array(GSMF_COV_MATRIX)),
+            # GMR (Illustris)
+            PD_Normal("gmr_norm0_log10", -2.2287, 0.0045),
+            PD_Normal("gmr_normz", +2.4644, 0.0128),
+            PD_Normal("gmr_malpha0", +0.2241, 0.0038),
+            PD_Normal("gmr_malphaz", -1.1759, 0.0316),
+            PD_Normal("gmr_mdelta0", +0.7668, 0.0202),
+            PD_Normal("gmr_mdeltaz", -0.4695, 0.0440),
+            PD_Normal("gmr_qgamma0", -1.2595, 0.0026),
+            PD_Normal("gmr_qgammaz", +0.0611, 0.0021),
+            PD_Normal("gmr_qgammam", -0.0477, 0.0013),
+            # MMBulge (KH2013, no redshift evolution)
+            PD_Normal("mmb_mamp_log10", 8.69, 0.05),
+            PD_Normal("mmb_plaw", 1.17, 0.08),
+            PD_Normal("mmb_scatter_dex", 0.28, 0.05),
+        ]
+        _Param_Space.__init__(
+            self,
+            parameters,
+            log=log,
+            nsamples=nsamples,
+            sam_shape=sam_shape,
+            seed=seed,
+        )
+        return
+
+class PS_NG20_Fiducial_MMbz2Par(_PS_NG20_Base):
+    """NG20 Fiducial Parameter Space with z-evolution of M-Mbulge scatter (in addition to amplitude).
+
+    In addition to parameters that use astro-informed priors with means and uncertainties from 
+    empirical EM data, parameters are varied that control binary hardening and the redshift 
+    evolution of the M-Mbulge normalization and scatter (with uniform priors).
+
+    Components:
+    - Blecha (2026) Inside-Out (BIO) Hardening (`FixedOuterTime_InnerPL_SAM`, Model 0)
+    - Double-Schechter GSMF with Leja+2020 11-D covariance matrix (`PD_MVNormal`)
+    - Illustris Galaxy Merger Rate (`GMR_Illustris`)
+    - Kormendy & Ho (2013) M-Mbulge with Matt et al. (2026a) redshift-evolving amplitude & scatter
+    """
+
+    def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
+
+        # NOTE: the ranges should match those in SAM, and shapes should 
+        # not be smaller than SAM shape for robust interpolation
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
+        
+        parameters = [
+            # Hardening model (BIO-hardening / FixedOuterTime_InnerPL_SAM)
+            PD_Uniform("hard_outer_time", 0.1, 10.0, default=1.0),  # [Gyr]
+            PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
+                                       0.778, 4.0, # [log10(Rg)] (0.778 is rISCO=6Rg)
+                                       -4.0, +4.0, # largest allowed range of nu_inner
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
+                                       mtot=self.mtot_for_nuin_lims, 
+                                       mrat=self.mrat_for_nuin_lims),            
+            # GSMF (Leja+2020 11-D Covariance)
+            PD_MVNormal(GSMF_COV_NAMES, GSMF_COV_MEANS, np.array(GSMF_COV_MATRIX)),
+            # GMR (Illustris)
+            PD_Normal("gmr_norm0_log10", -2.2287, 0.0045),
+            PD_Normal("gmr_normz", +2.4644, 0.0128),
+            PD_Normal("gmr_malpha0", +0.2241, 0.0038),
+            PD_Normal("gmr_malphaz", -1.1759, 0.0316),
+            PD_Normal("gmr_mdelta0", +0.7668, 0.0202),
+            PD_Normal("gmr_mdeltaz", -0.4695, 0.0440),
+            PD_Normal("gmr_qgamma0", -1.2595, 0.0026),
+            PD_Normal("gmr_qgammaz", +0.0611, 0.0021),
+            PD_Normal("gmr_qgammam", -0.0477, 0.0013),
+            # MMBulge (KH2013 + Matt et al. redshift evolution)
+            PD_Normal("mmb_mamp_log10", 8.69, 0.05),
+            PD_Normal("mmb_plaw", 1.17, 0.08),
+            PD_Normal("mmb_scatter_dex", 0.28, 0.05),
+            PD_Uniform("mmb_zplaw_amp", -2.0, +2.0, default=0.0),
+            PD_Uniform("mmb_zplaw_scatter", -0.2, +2.0, default=0.0),
+        ]
+        _Param_Space.__init__(
+            self,
+            parameters,
+            log=log,
+            nsamples=nsamples,
+            sam_shape=sam_shape,
+            seed=seed,
+        )
+        return
+    
+class PS_NG20_Fiducial_MMbz3Par(_PS_NG20_Base):
+    """NG20 Fiducial Parameter Space with z-evolution of M-Mbulge scatter & slope (+ amplitude)
+
+    In addition to parameters that use astro-informed priors with means and uncertainties from 
+    empirical EM data, parameters are varied that control binary hardening and the redshift evolution 
+    of the M-Mbulge amplitude, scatter, and slope (with uniform priors).
+
+    Components:
+    - Blecha (2026) Inside-Out (BIO) Hardening (`FixedOuterTime_InnerPL_SAM`, Model 0)
+    - Double-Schechter GSMF with Leja+2020 11-D covariance matrix (`PD_MVNormal`)
+    - Illustris Galaxy Merger Rate (`GMR_Illustris`)
+    - Kormendy & Ho (2013) M-Mbulge with Matt et al. (2026a) redshift-evolving amplitude, 
+      scatter, and slope
+    """
+
+    def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
+
+        # NOTE: the ranges should match those in SAM, and shapes should 
+        # not be smaller than SAM shape for robust interpolation
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
+        
+        parameters = [
+            # Hardening model (BIO-hardening / FixedOuterTime_InnerPL_SAM)
+            PD_Uniform("hard_outer_time", 0.1, 10.0, default=1.0),  # [Gyr]
+            PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
+                                       0.778, 4.0, # [log10(Rg)] (0.778 is rISCO=6Rg)
+                                       -4.0, +4.0, # largest allowed range of nu_inner
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
+                                       mtot=self.mtot_for_nuin_lims, 
+                                       mrat=self.mrat_for_nuin_lims),            
+            # GSMF (Leja+2020 11-D Covariance)
+            PD_MVNormal(GSMF_COV_NAMES, GSMF_COV_MEANS, np.array(GSMF_COV_MATRIX)),
+            # GMR (Illustris)
+            PD_Normal("gmr_norm0_log10", -2.2287, 0.0045),
+            PD_Normal("gmr_normz", +2.4644, 0.0128),
+            PD_Normal("gmr_malpha0", +0.2241, 0.0038),
+            PD_Normal("gmr_malphaz", -1.1759, 0.0316),
+            PD_Normal("gmr_mdelta0", +0.7668, 0.0202),
+            PD_Normal("gmr_mdeltaz", -0.4695, 0.0440),
+            PD_Normal("gmr_qgamma0", -1.2595, 0.0026),
+            PD_Normal("gmr_qgammaz", +0.0611, 0.0021),
+            PD_Normal("gmr_qgammam", -0.0477, 0.0013),
+            # MMBulge (KH2013 + Matt et al. redshift evolution)
+            PD_Normal("mmb_mamp_log10", 8.69, 0.05),
+            PD_Normal("mmb_plaw", 1.17, 0.08),
+            PD_Normal("mmb_scatter_dex", 0.28, 0.05),
+            PD_Uniform("mmb_zplaw_amp", -2.0, +2.0, default=0.0),
+            PD_Uniform("mmb_zplaw_scatter", -0.2, +2.0, default=0.0),
+            PD_Uniform("mmb_zplaw_slope", -0.5, +1.0, default=0.0),
+        ]
+        _Param_Space.__init__(
+            self,
+            parameters,
+            log=log,
+            nsamples=nsamples,
+            sam_shape=sam_shape,
+            seed=seed,
+        )
+        return
     
 
+class PS_NG20_Fiducial_Extended_All(_PS_NG20_Base):
+    """NG20 Extended Fiducial Parameter Space for Astrophysical Interpretation.
+
+    In addition to parameters that use astro-informed priors with means and uncertainties from 
+    empirical EM data, parameters are varied that control binary hardening, the redshift 
+    evolution of the M-Mbulge relation (amplitude, scatter, & slope), and the stellar bulge 
+    fraction in galaxies (with uniform priors).
+
+    Components:
+    - Blecha (2026) Inside-Out (BIO) Hardening (`FixedOuterTime_InnerPL_SAM`, Model 0)
+    - Double-Schechter GSMF with Leja+2020 11-D covariance matrix (`PD_MVNormal`)
+    - Illustris Galaxy Merger Rate (`GMR_Illustris`)
+    - Kormendy & Ho (2013) M-Mbulge with Matt et al. (2026a) redshift-evolving 
+      amplitude, scatter, & slope
+    - Variable bulge fraction and scatter
+    """
+
+    def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
+
+        # NOTE: the ranges should match those in SAM, and shapes should 
+        # not be smaller than SAM shape for robust interpolation
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
+        
+        parameters = [
+            # Hardening model (BIO-hardening / FixedOuterTime_InnerPL_SAM)
+            PD_Uniform("hard_outer_time", 0.1, 10.0, default=1.0),  # [Gyr]
+            PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
+                                       0.778, 4.0, # [log10(Rg)] (0.778 is rISCO=6Rg)
+                                       -4.0, +4.0, # largest allowed range of nu_inner
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
+                                       mtot=self.mtot_for_nuin_lims, 
+                                       mrat=self.mrat_for_nuin_lims),            
+            # GSMF (Leja+2020 11-D Covariance)
+            PD_MVNormal(GSMF_COV_NAMES, GSMF_COV_MEANS, np.array(GSMF_COV_MATRIX)),
+            # GMR (Illustris)
+            PD_Normal("gmr_norm0_log10", -2.2287, 0.0045),
+            PD_Normal("gmr_normz", +2.4644, 0.0128),
+            PD_Normal("gmr_malpha0", +0.2241, 0.0038),
+            PD_Normal("gmr_malphaz", -1.1759, 0.0316),
+            PD_Normal("gmr_mdelta0", +0.7668, 0.0202),
+            PD_Normal("gmr_mdeltaz", -0.4695, 0.0440),
+            PD_Normal("gmr_qgamma0", -1.2595, 0.0026),
+            PD_Normal("gmr_qgammaz", +0.0611, 0.0021),
+            PD_Normal("gmr_qgammam", -0.0477, 0.0013),
+            # MMBulge (KH2013 + Matt et al. redshift evolution)
+            PD_Normal("mmb_mamp_log10", 8.69, 0.05),
+            PD_Normal("mmb_plaw", 1.17, 0.08),
+            PD_Normal("mmb_scatter_dex", 0.28, 0.05),
+            PD_Uniform("mmb_zplaw_amp", -2.0, +2.0, default=0.0),
+            PD_Uniform("mmb_zplaw_slope", -0.5, +1.0, default=0.0),
+            PD_Uniform("mmb_zplaw_scatter", -0.2, +2.0, default=0.0),
+            # Bulge Fraction
+            PD_Uniform("bf_frac_lo", 0.1, 0.4, default=0.4),
+            PD_Uniform("bf_frac_hi", 0.6, 1.0, default=0.8),
+            PD_Uniform("bf_width_dex", 0.5, 1.5, default=1.0),
+        ]
+        _Param_Space.__init__(
+            self,
+            parameters,
+            log=log,
+            nsamples=nsamples,
+            sam_shape=sam_shape,
+            seed=seed,
+        )
+        return
+    
+
+class PS_NG20_NoAstroVar(_PS_NG20_Base):
+    """NG20 Parameter Space with all astro-informed parameters fixed to mean values.
+
+    3 parameters controlling binary hardening are varied, plus the redshift evolution of
+    the M-Mbulge normalization, all with uniform priors. All other parameters are fixed 
+    to the mean values of astro-informed priors from empirical EM data.
+
+    Components:
+    - Blecha (2026) Inside-Out (BIO) Hardening (`FixedOuterTime_InnerPL_SAM`, Model 0)
+    - Double-Schechter GSMF (Leja+2020)
+    - Illustris Galaxy Merger Rate (`GMR_Illustris`)
+    - Kormendy & Ho (2013) M-Mbulge with Matt et al. (2026a) redshift-evolving amplitude
+    """
+
+    def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
+
+        # NOTE: the ranges should match those in SAM, and shapes should 
+        # not be smaller than SAM shape for robust interpolation
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
+        
+        parameters = [
+            # Hardening model (BIO-hardening / FixedOuterTime_InnerPL_SAM)
+            PD_Uniform("hard_outer_time", 0.1, 10.0, default=1.0),  # [Gyr]
+            PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
+                                       0.778, 4.0, # [log10(Rg)] (0.778 is rISCO=6Rg)
+                                       -4.0, +4.0, # largest allowed range of nu_inner
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
+                                       mtot=self.mtot_for_nuin_lims, 
+                                       mrat=self.mrat_for_nuin_lims),
+            # MMBulge (Matt et al. redshift evolution)
+            PD_Uniform("mmb_zplaw_amp", -2.0, +2.0, default=0.0),
+        ]
+        _Param_Space.__init__(
+            self,
+            parameters,
+            log=log,
+            nsamples=nsamples,
+            sam_shape=sam_shape,
+            seed=seed,
+        )
+        return
+
+class PS_NG20_NoAstroVar_Hard(_PS_NG20_Base):
+    """NG20 Parameter Space with astro-informed params fixed to means, & no M-Mbulge z-evolution.
+
+    3 parameters controlling binary hardening are varied, with uniform priors. 
+    All other parameters are fixed to the mean values of astro-informed priors 
+    from empirical EM data.
+
+    Components:
+    - Blecha (2026) Inside-Out (BIO) Hardening (`FixedOuterTime_InnerPL_SAM`, Model 0)
+    - Double-Schechter GSMF (Leja+2020)
+    - Illustris Galaxy Merger Rate (`GMR_Illustris`)
+    - Kormendy & Ho (2013) M-Mbulge with no redshift evolution
+    """
+
+    def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
+
+        # NOTE: the ranges should match those in SAM, and shapes should 
+        # not be smaller than SAM shape for robust interpolation
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
+        
+        parameters = [
+            # Hardening model (BIO-hardening / FixedOuterTime_InnerPL_SAM)
+            PD_Uniform("hard_outer_time", 0.1, 10.0, default=1.0),  # [Gyr]
+            PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
+                                       0.778, 4.0, # [log10(Rg)] (0.778 is rISCO=6Rg)
+                                       -4.0, +4.0, # largest allowed range of nu_inner
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
+                                       mtot=self.mtot_for_nuin_lims, 
+                                       mrat=self.mrat_for_nuin_lims),
+        ]
+        _Param_Space.__init__(
+            self,
+            parameters,
+            log=log,
+            nsamples=nsamples,
+            sam_shape=sam_shape,
+            seed=seed,
+        )
+        return
+    
+class PS_NG20_NoAstroVar_MMbz2Par(_PS_NG20_Base):
+    """NG20 Parameter Space with astro params fixed to means + M-Mbulge z-evolving amp & scatter.
+
+    3 parameters controlling binary hardening are varied, plus the redshift evolution of
+    the M-Mbulge normalization and scatter, all with uniform priors. All other parameters 
+    are fixed to the mean values of astro-informed priors from empirical EM data.
+
+    Components:
+    - Blecha (2026) Inside-Out (BIO) Hardening (`FixedOuterTime_InnerPL_SAM`, Model 0)
+    - Double-Schechter GSMF (Leja+2020)
+    - Illustris Galaxy Merger Rate (`GMR_Illustris`)
+    - Kormendy & Ho (2013) M-Mbulge with Matt et al. (2026a) redshift-evolving amplitude &
+      normalization
+    """
+
+    def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
+
+        # NOTE: the ranges should match those in SAM, and shapes should 
+        # not be smaller than SAM shape for robust interpolation
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
+        
+        parameters = [
+            # Hardening model (BIO-hardening / FixedOuterTime_InnerPL_SAM)
+            PD_Uniform("hard_outer_time", 0.1, 10.0, default=1.0),  # [Gyr]
+            PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
+                                       0.778, 4.0, # [log10(Rg)] (0.778 is rISCO=6Rg)
+                                       -4.0, +4.0, # largest allowed range of nu_inner
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
+                                       mtot=self.mtot_for_nuin_lims, 
+                                       mrat=self.mrat_for_nuin_lims),
+            # MMBulge (Matt et al. redshift evolution)
+            PD_Uniform("mmb_zplaw_amp", -2.0, +2.0, default=0.0),
+            PD_Uniform("mmb_zplaw_scatter", -0.2, +2.0, default=0.0),
+        ]
+        _Param_Space.__init__(
+            self,
+            parameters,
+            log=log,
+            nsamples=nsamples,
+            sam_shape=sam_shape,
+            seed=seed,
+        )
+        return
+
+class PS_NG20_NoAstroVar_MMbz3Par(_PS_NG20_Base):
+    """NG20 Parameter Space with astro params fixed + M-Mbulge z-evolving amp, slope, scatter.
+
+    3 parameters controlling binary hardening are varied, plus the redshift evolution of
+    the M-Mbulge normalization, scatter, and slope, all with uniform priors. All other 
+    parameters are fixed to the mean values of astro-informed priors from empirical EM data.
+
+    Components:
+    - Blecha (2026) Inside-Out (BIO) Hardening (`FixedOuterTime_InnerPL_SAM`, Model 0)
+    - Double-Schechter GSMF (Leja+2020)
+    - Illustris Galaxy Merger Rate (`GMR_Illustris`)
+    - Kormendy & Ho (2013) M-Mbulge with Matt et al. (2026a) redshift-evolving amplitude, 
+      normalization, & slope
+    """
+
+    def __init__(self, log=None, nsamples=None, sam_shape=None, seed=None):
+
+        # NOTE: the ranges should match those in SAM, and shapes should 
+        # not be smaller than SAM shape for robust interpolation
+        self.mtot_for_nuin_lims = holo.utils.default_sam_grid(var='mtot')
+        self.mrat_for_nuin_lims = holo.utils.default_sam_grid(var='mrat')
+        
+        parameters = [
+            # Hardening model (BIO-hardening / FixedOuterTime_InnerPL_SAM)
+            PD_Uniform("hard_outer_time", 0.1, 10.0, default=1.0),  # [Gyr]
+            PD_2D_Uniform_Variable_Ymin("hard_r_gw_crit_9_log10", "hard_nu_inner",
+                                       0.778, 4.0, # [log10(Rg)] (0.778 is rISCO=6Rg)
+                                       -4.0, +4.0, # largest allowed range of nu_inner
+                                       holo.utils.get_nuin_min, self.DEFAULTS,
+                                       mtot=self.mtot_for_nuin_lims, 
+                                       mrat=self.mrat_for_nuin_lims),
+            # MMBulge (Matt et al. redshift evolution)
+            PD_Uniform("mmb_zplaw_amp", -2.0, +2.0, default=0.0),
+            PD_Uniform("mmb_zplaw_scatter", -0.2, +2.0, default=0.0),
+            PD_Uniform("mmb_zplaw_slope", -0.5, +1.0, default=0.0),
+        ]
+        _Param_Space.__init__(
+            self,
+            parameters,
+            log=log,
+            nsamples=nsamples,
+            sam_shape=sam_shape,
+            seed=seed,
+        )
+        return
 
 _param_spaces_dict = {
     "PS_Test": PS_Test,
     "PS_Astro_Strong_All": PS_Astro_Strong_All,
+    "PS_Astro_Strong_MSigma_All": PS_Astro_Strong_MSigma_All,
     "PS_Astro_Strong_Hard": PS_Astro_Strong_Hard,
     "PS_Astro_Strong_Hard_All": PS_Astro_Strong_Hard_All,
     "PS_Astro_Strong_GSMF": PS_Astro_Strong_GSMF,
@@ -1513,5 +2144,14 @@ _param_spaces_dict = {
     "PS_AstroStrongBIO_Hard": PS_AstroStrongBIO_Hard,
     "PS_AstroStrongBIO_Covariant_All": PS_AstroStrongBIO_Covariant_All,
     "PS_AstroStrongBIO_Hard_MMbulge_Covariant_GSMF": PS_AstroStrongBIO_Hard_MMbulge_Covariant_GSMF,
-    "PS_Astro_Strong_MSigma_All": PS_Astro_Strong_MSigma_All,
+    "PS_NG20_Fiducial": PS_NG20_Fiducial,
+    "PS_NG20_Fiducial_Hard": PS_NG20_Fiducial_Hard,
+    "PS_NG20_Fiducial_MMbz2Par": PS_NG20_Fiducial_MMbz2Par,
+    "PS_NG20_Fiducial_MMbz3Par": PS_NG20_Fiducial_MMbz3Par,
+    "PS_NG20_Fiducial_Extended_All": PS_NG20_Fiducial_Extended_All,
+    "PS_NG20_NoAstroVar": PS_NG20_NoAstroVar,
+    "PS_NG20_NoAstroVar_Hard": PS_NG20_NoAstroVar_Hard,
+    "PS_NG20_NoAstroVar_MMbz2Par": PS_NG20_NoAstroVar_MMbz2Par,
+    "PS_NG20_NoAstroVar_MMbz3Par": PS_NG20_NoAstroVar_MMbz3Par,
 }
+

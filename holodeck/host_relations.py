@@ -23,7 +23,10 @@ among two groups (and corresponding base classes):
     simplest case a constant bulge fraction using :py:class:`BF_Constant`.
 
   * **Mbh-Sigma relations** ("M-Sigma"; subclasses of :py:class:`_MSigma_Relation`): mapping from
-    host galaxy velocity dispersion (sigma) to black-hole mass. Stellar masses must also be calculated for use in galaxy merger rates, so conversions between velocity dispersion and total stellar-mass are implemented in subclasses of the :py:class:`_Mstar_Sigma`. A power-law scaling relation is implemented in :py:class:`Mstar_Sigma_Plaw`.
+    host galaxy velocity dispersion (sigma) to black-hole mass. Stellar masses must also be calculated
+    for use in galaxy merger rates, so conversions between velocity dispersion and total stellar-mass 
+    are implemented in subclasses of the :py:class:`_Mstar_Sigma`. A power-law scaling relation is 
+    implemented in :py:class:`Mstar_Sigma_Plaw`.
 
 * **Stellar-Mass vs. Halo-Mass Relations** (subclasses of :py:class:`_StellarMass_HaloMass`):
   mapping from dark matter halo-mass to stellar-mass.
@@ -77,7 +80,7 @@ __all__ = [
     "_BH_Host_Relation", "_MMBulge_Relation", "MMBulge_Standard", "MMBulge_KH2013",
     "MMBulge_MM2013", "MMBulge_Redshift", "MMBulge_Redshift_MM2013", "MMBulge_Redshift_KH2013",
     "get_mmbulge_relation", "_MSigma_Relation", "MSigma_Standard", "MSigma_MM2013",
-    "MSigma_KH2013", "get_msigma_relation",
+    "MSigma_KH2013", "MSigma_DN2019", "get_msigma_relation",
     "Guo_2010", "Behroozi_2013",
 ]
 
@@ -330,8 +333,8 @@ _bulge_frac_class_dict = {
 
 
 class _Mstar_Sigma(abc.ABC):
-    r"""Base class for converting between the total stellar-mass of galaxies and velocity dispersions. This is necessary when using a velocity
-    dispersion function in conjunction with a stellar-mass-based galaxy merger rate.
+    r"""Base class for converting between the total stellar-mass of galaxies and velocity dispersions. 
+    This is necessary when using a velocity dispersion function in conjunction with a stellar-mass-based galaxy merger rate.
 
     Subclasses must implement the ``mstar_from_vdisp`` method, which returns a total stellar mass; and the
     ``dmstar_dsigma`` method, which returns the partial derivative of stellar mass w.r.t. velocity dispersion.
@@ -379,10 +382,14 @@ class _Mstar_Sigma(abc.ABC):
 class Mstar_Sigma_Plaw(_Mstar_Sigma):
     r"""Power-law scaling relation between the total stellar-mass and velocity dispersion. 
 
-    The total stellar-mass is calculated as: $M_* = M_\textrm{b} \left(\frac{\sigma}{\sigma_{\textrm{b}}}\right)^{\frac{1}{\alpha}}$ where $M_\textrm{b}$
-    and $\sigma_{\textrm{b}$ are the total stellar-mass and velocity dispersion break points respectively.
+    The total stellar-mass is calculated as: $M_* = M_\textrm{b} \left(\frac{\sigma}{\sigma_{\textrm{b}}}\right)^{\frac{1}{\alpha}}$ 
+    where $M_\textrm{b}$ and $\sigma_{\textrm{b}$ are the total stellar-mass and velocity dispersion break points respectively.
 
-    Default values are taken from [Zahid2016]_. We note that the full relation is a broken power law with a steeper index for $M_* \leq 10^10.26 M_\odot$, but we simplify to a single power law under in order to convert between the black hole and total stellar mass ratios in the galaxy merger rate (assuming that the bulk of the systems that contribute significantly to the GWB are more massive than the break point).
+    Default values are taken from [Zahid2016]_. We note that the full relation is a broken power law 
+    with a steeper index for $M_* \leq 10^10.26 M_\odot$, but we simplify to a single power law under 
+    in order to convert between the black hole and total stellar mass ratios in the galaxy merger rate 
+    (assuming that the bulk of the systems that contribute significantly to the GWB are more massive 
+    than the break point).
 
     """
 
@@ -421,6 +428,7 @@ class Mstar_Sigma_Plaw(_Mstar_Sigma):
 _mstar_sigma_class_dict = {
     "Mstar_Sigma_Plaw": Mstar_Sigma_Plaw
 }
+
 
 # --------------------------------------
 # ----     BH-Host Relationships    ----
@@ -963,6 +971,13 @@ class MMBulge_Redshift(MMBulge_Standard):
         mbh = _log10_relation(mbulge, mamp_z, mplaw_z, self._scatter_dex_z, x0=self._mref)
         return mbh
 
+    def dmbulge_dmbh(self, mbulge, redz=None, **bfkwargs):
+        """Partial derivative dM_bulge / dM_bh = M_bulge / (plaw(z) * M_bh), using the z-dependent slope."""
+        zz = 0.0 if redz is None else redz
+        plaw = self._mplaw * (1.0 + zz)**self._zplaw_slope
+        mbh = self.mbh_from_mbulge(mbulge, redz=zz, scatter=False)
+        return mbulge / (plaw * mbh)
+
     def mbulge_from_mbh(self, mbh, redz, scatter):
         self._scatter_dex_z = self._scatter_dex + self._zplaw_scatter * np.log10(1.0 + redz) if scatter else None
         mamp_z = self._mamp * (1.0 + redz)**self._zplaw_amp
@@ -1043,7 +1058,7 @@ class _MSigma_Relation(_BH_Host_Relation):
     """
 
     _PROPERTIES = ['vdisp']
-    
+
     def __init__(self, mstar_sigma=None):
         """Initializer.
 
@@ -1062,18 +1077,74 @@ class _MSigma_Relation(_BH_Host_Relation):
 
     # ---- Provided API Methods (no additional implementation needed)
     def dmstar_dmbh(self, mstar, redz=None, **bfkwargs):
+        """Calculate the partial derivative of stellar mass versus BH mass :math:`d M_star / d M_bh`.
+
+        .. math::
+            d M_star / d M_bh  =  [d M_star / d sigma] * [d sigma / d M_bh]
+
+        The dsigma/dMbh component is calculated explicitly using ``self.dsigma_dmbh``, while the
+        dMstar/dsigma component is obtained from the ``Mstar_Sigma`` instance.
+
+        Parameters
+        ----------
+        mstar : array_like, [g]
+            Total stellar mass of galaxy in units of grams.
+        redz : array_like  or  `None`
+            Redshifts of the galaxies under consideration.
+        bfkwargs : dict
+            Additional arguments passed to the bulge-fraction isntance (``self._bulge_frac``).
+
+        Returns
+        -------
+        dmstar_dmbh : array_like []
+            Jacobian term: partial derivative of stellar mass w.r.t. black-hole mass.
+            This quantity is unitless.
+
+        """
         vdisp = self._mstar_sigma.vdisp_from_mstar(mstar,redz=redz)
         dmstar_dsigma = self._mstar_sigma.dmstar_dsigma(vdisp, redz=redz, **bfkwargs)
         dsigma_dmbh = self.dsigma_dmbh(vdisp, redz=redz)
         dmstar_dmbh = dmstar_dsigma * dsigma_dmbh
         return dmstar_dmbh
 
-    def mstar_from_mbh(self, mbh, redz=None, scatter=None, **kwargs):
+    def mstar_from_mbh(self, mbh, redz, scatter, **kwargs):
+        """Calculate a total stellar-mass from the given BH mass.
+
+        Arguments
+        ---------
+        mbh : array_like [g]
+            Mass of black hole in units of grams.
+        redz : array_like  or  `None`
+            Redshifts of the galaxies under consideration.
+
+        Returns
+        -------
+        mstar : array_like [g]
+            Total stellar-mass of galaxies in units of grams.
+
+        """
         vdisp = self.vdisp_from_mbh(mbh, redz=redz, scatter=scatter)
         mstar = self._mstar_sigma.mstar_from_vdisp(vdisp, redz=redz, **kwargs)
         return mstar
 
-    def mbh_from_mstar(self, mstar, redz=None, scatter=None):
+    def mbh_from_mstar(self, mstar, redz, scatter):
+        """Calculate a black-hole mass from the given total stellar-mass.
+
+        Arguments
+        ---------
+        mstar : array_like, [g]
+            Total stellar mass of host galaxy in units of grams.
+        redz : array_like  or  `None`
+            Redshifts of the galaxies under consideration.
+        scatter : bool,
+            Whether or not to include scatter when converting to BH masses.
+
+        Returns
+        -------
+        mbh : array_like  [g]
+            Black hole masses in units of grams.
+
+        """
         vdisp = self._mstar_sigma.vdisp_from_mstar(mstar,redz=redz)
         mbh = self.mbh_from_vdisp(vdisp, redz=redz, scatter=scatter)
         return mbh
@@ -1124,8 +1195,28 @@ class _MSigma_Relation(_BH_Host_Relation):
         return
 
     @abc.abstractmethod
-    def vdisp_from_mbh(self, mbh, redz=None, scatter=None):
+    def vdisp_from_mbh(self, mbh, redz, scatter):
+        """Convert from black-hole mass to velocity dispersion.
+
+        Arguments
+        -------
+        mbh : array_like  [g]
+            Black-hole masses in units of grams.
+        redz : array_like  or  `None`
+            Redshifts of the galaxies under consideration.
+        scatter : bool,
+            Whether or not to include scatter when converting to BH masses.
+        kwargs : dict,
+            Additional keyword-arguments.
+
+        Returns
+        -------
+        vdisp : array_like  [cm/s]
+            Velocity dispersion in units of centimeters per second.
+
+        """
         return
+
 
 class MSigma_Standard(_MSigma_Relation):
     """Simple M-sigma relation (BH mass vs. host velocity dispersion) as a single power-law.
@@ -1138,39 +1229,36 @@ class MSigma_Standard(_MSigma_Relation):
     """
 
     MASS_AMP = 1.0e8 * MSOL
-    MASS_PLAW = 4.24
+    SIGMA_PLAW = 4.24
     SIGMA_REF = 200.0 * KMPERSEC
     SCATTER_DEX = 0.0
-    
 
-    def __init__(self, mamp=None, mplaw=None, sigma_ref=None, scatter_dex=None,mstar_sigma=None):
+    def __init__(self, mamp=None, sigma_plaw=None, sigma_ref=None, scatter_dex=None,mstar_sigma=None):
 
         super().__init__(mstar_sigma=mstar_sigma)
         
         if mamp is None:
             mamp = self.MASS_AMP
-        if mplaw is None:
-            mplaw = self.MASS_PLAW
+        if sigma_plaw is None:
+            sigma_plaw = self.SIGMA_PLAW
         if sigma_ref is None:
             sigma_ref = self.SIGMA_REF
         if scatter_dex is None:
             scatter_dex = self.SCATTER_DEX
-
+            
         self._mamp = mamp   # Mass-Amplitude [grams]
-        self._mplaw = mplaw   # Mass Power-law index
+        self._sigma_plaw = sigma_plaw   # Mass Power-law index
         self._sigma_ref = sigma_ref   # Reference Sigma (argument normalization)
         self._scatter_dex = scatter_dex
-
-        
-        
+            
         return
-
-    def mbh_from_host(self, pop, scatter=None):
+    
+    def mbh_from_host(self, pop, scatter):
         host = self.get_host_properties(pop, copy=False)
         vdisp = host['vdisp']    # shape (N, 2)
         return self.mbh_from_vdisp(vdisp, scatter=scatter)
 
-    def mbh_from_vdisp(self, vdisp, redz=None, scatter=None):
+    def mbh_from_vdisp(self, vdisp, scatter):
         """Convert from host galaxy stellar velocity dispersion to black-hole mass.
 
         Parameters
@@ -1188,10 +1276,10 @@ class MSigma_Standard(_MSigma_Relation):
 
         """
         scatter_dex = self._scatter_dex if scatter else None
-        mbh = _log10_relation(vdisp, self._mamp, self._mplaw, scatter_dex, x0=self._sigma_ref)
+        mbh = _log10_relation(vdisp, self._mamp, self._sigma_plaw, scatter_dex, x0=self._sigma_ref)
         return mbh
 
-    def vdisp_from_mbh(self, mbh, redz=None, scatter=None):
+    def vdisp_from_mbh(self, mbh, redz, scatter):
         """Convert from black-hole mass to host galaxy stellar velocity dispersion.
 
         Parameters
@@ -1209,10 +1297,10 @@ class MSigma_Standard(_MSigma_Relation):
 
         """
         scatter_dex = self._scatter_dex if scatter else None
-        vdisp = _log10_relation_reverse(mbh, self._mamp, self._mplaw, scatter_dex, x0=self._sigma_ref)
+        vdisp = _log10_relation_reverse(mbh, self._mamp, self._sigma_plaw, scatter_dex, x0=self._sigma_ref)
         return vdisp
 
-    def dsigma_dmbh(self, vdisp, redz=None):
+    def dsigma_dmbh(self, vdisp, redz):
         """Calculate the partial derivative of velocity dispersion versus BH mass :math:`d sigma / d M_bh`.
 
         .. math::
@@ -1230,11 +1318,10 @@ class MSigma_Standard(_MSigma_Relation):
             This quantity is unitless.
 
         """
-        plaw = self._mplaw
+        plaw = self._sigma_plaw
         mbh = self.mbh_from_vdisp(vdisp, scatter=False)
         deriv = vdisp / (plaw * mbh)
         return deriv
-
 
 class MSigma_MM2013(MSigma_Standard):
     """Mbh-Sigma Relation from McConnell & Ma 2013.
@@ -1244,7 +1331,7 @@ class MSigma_MM2013(MSigma_Standard):
 
     MASS_AMP = MSOL * 10.0 ** 8.32    # 8.32 ± 0.05   in units of [Msol]
     SIGMA_REF = KMPERSEC * 200.0      # 200 km/s
-    MASS_PLAW = 5.64                  # 5.64 ± 0.32
+    SIGMA_PLAW = 5.64                  # 5.64 ± 0.32
     SCATTER_DEX = 0.38
 
 
@@ -1256,7 +1343,7 @@ class MSigma_KH2013(MSigma_Standard):
 
     MASS_AMP = MSOL * 10.0 ** 8.46    # 8.46 ± 0.07   in units of [Msol]
     SIGMA_REF = KMPERSEC * 200.0      # 200 km/s
-    MASS_PLAW = 4.26                  # 4.26 ± 0.44
+    SIGMA_PLAW = 4.26                  # 4.26 ± 0.44
     SCATTER_DEX = 0.30
 
 class MSigma_DN2019(MSigma_Standard):
@@ -1267,7 +1354,7 @@ class MSigma_DN2019(MSigma_Standard):
 
     MASS_AMP = MSOL * 10.0 ** 8.30    # 8.30 ± 0.05   in units of [log10(M/Msol)]
     SIGMA_REF = KMPERSEC * 10**2.291      # 195.4 km/s
-    MASS_PLAW = 5.07                  # 5.07 ± 0.27
+    SIGMA_PLAW = 5.07                  # 5.07 ± 0.27
     SCATTER_DEX = 0.42                # 0.42 ± 0.04
 
 def get_msigma_relation(msigma: Union[_MSigma_Relation, Type[_MSigma_Relation]] = None) -> _MSigma_Relation:
@@ -1292,8 +1379,9 @@ _msigma_relation_class_dict = {
     "MSigma_Standard": MSigma_Standard,
     "MSigma_KH2013": MSigma_KH2013,
     "MSigma_MM2013": MSigma_MM2013,
-    "MSigma_DN2019": MSigma_DN2019,
+    "MSigma_DN2019": MSigma_DN2019
 }
+
 
 def _add_scatter(vals: ArrayLike, eps: ArrayLike) -> ArrayLike:
     """Add scatter to the input values with a given standard deviation.

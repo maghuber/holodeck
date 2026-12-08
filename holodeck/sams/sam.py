@@ -35,22 +35,24 @@ from datetime import datetime
 import numpy as np
 import scipy as sp
 import scipy.interpolate  # noqa
+import scipy.spatial  # noqa
+import scipy.stats  # noqa
 
 import kalepy as kale
 
 import holodeck as holo
 from holodeck import cosmo, utils, log
-from holodeck.constants import SPLC, MSOL, KMPERSEC, MPC, GYR
+from holodeck.constants import SPLC, MSOL, MPC
 from holodeck import host_relations, single_sources
 from . import sam_cyutils
 from holodeck.sams.components import (
     _Galaxy_Pair_Fraction, _Galaxy_Number_Density_Function, _Galaxy_Merger_Time, _Galaxy_Merger_Rate,
-    GSMF_Schechter, VDF_Modified_Schechter, GPF_Power_Law, GMT_Power_Law, GMR_Illustris
+    GSMF_Schechter, GPF_Power_Law, GMT_Power_Law, GMR_Illustris
 )
 
 REDZ_SAMPLE_VOLUME = True    #: get redshifts by sampling uniformly in 3D spatial volume, and converting
 
-GNDF_USES_MTOT = False       #: the mass used in the GNDF is interpretted as M=m1+m2, otherwise use primary m1
+GNDF_USES_MTOT = False       #: the mass used in the GSMF is interpretted as M=m1+m2, otherwise use primary m1
 GPF_USES_MTOT = False        #: the mass used in the GPF  is interpretted as M=m1+m2, otherwise use primary m1
 GMT_USES_MTOT = False        #: the mass used in the GMT  is interpretted as M=m1+m2, otherwise use primary m1
 
@@ -92,9 +94,10 @@ class Semi_Analytic_Model:
           :class:`holodeck.sams.components._Galaxy_Merger_Time`) which gives the duration of time
           that galaxies spend in the merger process.
 
-    (3) MBH-Host relationships which determine MBH properties for a given host galaxy.  Currently
-        these relationships are fully implemented as Mbh-MBulge (MMBulge) relationships and Mbh-Sigma (MSigma), which
-        are subclasses of :class:`holodeck.host_relations._MMBulge_Relation` and :class:`holodeck.host_relations._MSigma_Relation`.
+(3) MBH-Host relationships which determine MBH properties for a given host galaxy.  Currently
+    these relationships are fully implemented as Mbh-MBulge (MMBulge) and Mbh-Sigma (MSigma) relationships, 
+    which are subclasses of :class:`holodeck.host_relations._MMBulge_Relation` and :class:`holodeck.host_relations._MSigma_Relation`.
+
 
     """
 
@@ -106,10 +109,12 @@ class Semi_Analytic_Model:
         shape=None,
         log=None,
         gndf=GSMF_Schechter,
+        gsmf=None,
         gpf=None,
         gmt=None,
         gmr=None,
         relation=host_relations.MMBulge_KH2013,
+        mmbulge=None,
         **kwargs
     ):
         """Construct a new ``Semi_Analytic_Model`` instance.
@@ -165,11 +170,25 @@ class Semi_Analytic_Model:
                 raise ValueError(err)
 
         # ---- Process SAM components
+        
+        if gndf is None:
+            if gsmf is not None:
+                gndf=gsmf
+                print('WARNING: `gsmf` variable name is deprecated and being changed to `gndf`.')
+            else:
+                raise ValueError("`gndf` must be provided.")
+                
+        if relation is None:
+            if mmbulge is not None:
+                relation = mmbulge
+                print('WARNING: `mmbulge` variable name is deprecated and being changed to `relation`.')
+            else:
+                raise ValueError("`relation` must be provided.")
 
         gndf = utils.get_subclass_instance(gndf, None, _Galaxy_Number_Density_Function)
         
         if 'mbulge' in relation._PROPERTIES:
-           relation = utils.get_subclass_instance(relation, None, host_relations._MMBulge_Relation)
+            relation = utils.get_subclass_instance(relation, None, host_relations._MMBulge_Relation)
         elif 'vdisp' in relation._PROPERTIES:
             relation = utils.get_subclass_instance(relation, None, host_relations._MSigma_Relation)
         else:
@@ -283,7 +302,7 @@ class Semi_Analytic_Model:
         # mstar_rat = np.broadcast_arrays(*args)
         return mstar_pri, mstar_rat, mstar_tot, redz
         #return masses
-
+        
     def velocity_dispersions(self):
         """Calculate velocity dispersions for each MBH based on the Mbh-host relation.
 
@@ -313,7 +332,46 @@ class Semi_Analytic_Model:
         # # Convert to shape (M, Q, Z)
         # mstar_rat = np.broadcast_arrays(*args)
         return vdisp_pri, vdisp_rat, vdisp_tot, redz
-        
+            
+
+    def _galaxy_to_bh_jacobian(self, step=1.0e-5):
+        """|d(log10 x*1, q*) / d(log10 M, q)| on the (M, Q, Z) grid, by central finite differences.
+
+        x is either M*1, the primary-galaxy stellar mass, or
+        sigma*1, the primary-galaxy stellar velocity dispersion, and q* is the galaxy mass ratio 
+        implied by the MBH masses (M, q) through the Mbh-host relation (mean relation, no scatter). 
+        At fixed q*, d(x*1) = d(x*tot), so this also converts a density per d(x*tot) dq*.
+
+        """
+        rel = self._relation
+        lm = np.log10(self.mtot)[:, np.newaxis, np.newaxis]
+        qq = self.mrat[np.newaxis, :, np.newaxis]
+        zz = self.redz[np.newaxis, np.newaxis, :]
+        lm, qq, zz = np.broadcast_arrays(lm, qq, zz)
+
+        def gal(lmt, mrat):
+            m1, m2 = utils.m1m2_from_mtmr(10.0**lmt, mrat)
+            s1 = rel.mstar_from_mbh(m1, redz=zz, scatter=False)
+            s2 = rel.mstar_from_mbh(m2, redz=zz, scatter=False)
+            if 'vdisp' in rel._PROPERTIES:
+                v1 = rel.vdisp_from_mbh(m1, redz=zz, scatter=False)
+                x = v1
+            else:
+                x = s1
+            return np.log10(x), s2 / s1
+
+        hm = step
+        hq = step * qq
+        a_mp, b_mp = gal(lm + hm, qq)
+        a_mm, b_mm = gal(lm - hm, qq)
+        a_qp, b_qp = gal(lm, qq + hq)
+        a_qm, b_qm = gal(lm, qq - hq)
+        da_dm = (a_mp - a_mm) / (2 * hm)
+        db_dm = (b_mp - b_mm) / (2 * hm)
+        da_dq = (a_qp - a_qm) / (2 * hq)
+        db_dq = (b_qp - b_qm) / (2 * hq)
+        return np.abs(da_dm * db_dq - da_dq * db_dm)
+
     @property
     def static_binary_density(self):
         r"""The number-density of binaries at the edges of the grid in mtot, mrat, redz.
@@ -387,9 +445,10 @@ class Semi_Analytic_Model:
                 gal_merger_rate = self._gpf(mass_gpf, mstar_rat, redz) / gmt_time
             else:
                 log.debug("Calculating galaxy merger rate directly from GMR")
-                gal_merger_rate = self._gmr(mstar_tot, mstar_rat, redz) 
+                gal_merger_rate = self._gmr(mstar_tot, mstar_rat, redz)
 
             # `gndf` returns [1/Mpc^3]   `dtdz` returns [sec]   `gal_merger_rate` is [1/sec]  ===>  [Mpc^-3]
+            
             if 'vdisp' in self._relation._PROPERTIES:
                 vdisp_pri, vdisp_rat, vdisp_tot, redz = self.velocity_dispersions()
                 vdisp_gndf = vdisp_tot if GNDF_USES_MTOT else vdisp_pri
@@ -398,46 +457,38 @@ class Semi_Analytic_Model:
                 gndf_input = mass_gndf
                 
             dens = self._gndf(gndf_input, redz) * gal_merger_rate * cosmo.dtdz(redz)
-            
+
             # ---- Convert to MBH Binary density
 
             # we want ``dn_mbhb / [dlog10(M_bh) dq_bh qz]``
-            # so far we have ``dn_gal / [dlog10(M_gal) dq_gal dz]``
+            # so far we have ``dn_gal / [dx dq_gal dz]``
 
-            # dn / [dM dq dz] = (dn_gal / [dM_gal dq_gal dz]) * (dM_gal/dM_bh) * (dq_gal / dq_bh)
-            mplaw = self._relation._mplaw
+            # dn / [dlog10(M) dq dz] = (dn_gal / [dlog10 x*1 dq* dz]) * |d(log10 x*1, q*) / d(log10 M, q)|
+            # The full Jacobian determinant is used: with an M-Mbulge relation with a mass-dependent bulge fraction (or a z-dependent
+            # M-Mbulge slope) or an M-sigma relation, q* depends on both M and q, so the product of the two diagonal terms is not exact.
+            dens *= self._galaxy_to_bh_jacobian()
             
-            # (dMstar-pri / dMbh-pri) * (dMbh-pri/dMbh-tot) = (dMstar-pri / dMstar-tot) * (dMstar-tot/dMbh-tot)
-            # ==> (dMstar-tot/dMbh-tot) = (dMstar-pri / dMbh-pri) * (dMbh-pri/dMbh-tot) / (dMstar-pri / dMstar-tot)
-            #                           = (dMstar-pri / dMbh-pri) * (1 / (1+q_bh)) / (1 / (1+q_star))
-            #                           = (dMstar-pri / dMbh-pri) * ((1+q_star) / (1+q_bh))
-            if 'vdisp' in self._relation._PROPERTIES:
-                dvdisp_dmbh_pri = self._relation.dsigma_dmbh(vdisp_pri,redz=redz)
-                qterm = (1.0 + vdisp_rat) / (1.0 + self.mrat[np.newaxis, :, np.newaxis])
-                dvdisp_dmbh = dvdisp_dmbh_pri * qterm
-                mstar_plaw = self._relation._mstar_sigma._alpha
-                dqbh_dqgal = mplaw * mstar_plaw * np.power(mstar_rat, mplaw * mstar_plaw - 1.0)
-                dens *= (self.mtot[:, np.newaxis, np.newaxis] / vdisp_tot) * (dvdisp_dmbh / dqbh_dqgal)
+            # ---- Add scatter from the Mbh-host relation
+            if 'mbulge' in self._relation._PROPERTIES:
+                zplaw_scatter = getattr(self._relation, '_zplaw_scatter', 0)
+                scatter = self._relation._scatter_dex + zplaw_scatter * np.log10(1 + redz)
+                scatter = scatter[-1][-1]
+                # a z-evolving scatter can go negative at high z (zplaw_scatter < 0); treat that as zero scatter
+                scatter = np.clip(scatter, 0.0, None)
             else:
-                dqbh_dqgal = mplaw * np.power(mstar_rat, mplaw - 1.0)
-                dmstar_dmbh_pri = self._relation.dmstar_dmbh(mstar_pri, redz=redz)   # [unitless]
-                qterm = (1.0 + mstar_rat) / (1.0 + self.mrat[np.newaxis, :, np.newaxis])
-                dmstar_dmbh = dmstar_dmbh_pri * qterm
-
-                dens *= (self.mtot[:, np.newaxis, np.newaxis] / mstar_tot) * (dmstar_dmbh / dqbh_dqgal)
-
-            # ---- Add scatter from the black hole-host galaxy relation
-
-            scatter = self._relation._scatter_dex1
-            log.debug(f"scatter = {scatter}")
-            if scatter > 0.0:
-                log.info(f"Adding scaling relation scatter ({scatter:.4e})")
+                scatter = self._relation._scatter_dex
+                
+            log.debug(f"relation scatter = {scatter}")
+            if np.any(scatter > 0.0):
+                # log.info(f"Adding MMbulge scatter ({scatter[0]:.4e})")
+                if 'mbulge' in self._relation._PROPERTIES:
+                    log.info(f"Adding relation scatter ({', '.join(f'{ww:.4e}' for ww in scatter)})")
+                else:
+                    log.info(f"Adding relation scatter (f'{scatter:.4e}'))")
                 log.info(f"\tdens bef: ({utils.stats(dens)})")
                 dur = datetime.now()
                 mass_bef = self._integrated_binary_density(dens, sum=True)
-                self._dens_bef = np.copy(dens)
                 dens = add_scatter_to_masses(self.mtot, self.mrat, dens, scatter, log=log)
-                self._dens_aft = np.copy(dens)
 
                 mass_aft = self._integrated_binary_density(dens, sum=True)
                 dur = datetime.now() - dur
@@ -527,7 +578,7 @@ class Semi_Analytic_Model:
 
         return grid, dnum, redz_final
 
-    def _dynamic_binary_number_at_fobs_consistent(self, hard, fobs_orb, steps=200, details=False):
+    def _dynamic_binary_number_at_fobs_consistent(self, hard, fobs_orb, steps=300, details=False):
         r"""Calculate the differential number of binaries in at each grid point, at each frequency.
 
         See :meth:`dynamic_binary_number_at_fobs` for general information.
@@ -565,7 +616,6 @@ class Semi_Analytic_Model:
         # (M, S)  <==  (M,1) * (1,S)
         rads = extr[0][:, np.newaxis] + (extr[1] - extr[0])[:, np.newaxis] * rads
         rads = 10.0 ** rads
-
         # ---- Calculate binary hardening rate (da/dt) at each separation, for each grid point
 
         # broadcast arrays to a consistent shape
@@ -578,7 +628,6 @@ class Semi_Analytic_Model:
         )
         # calculate hardening rate (negative values, in units of [cm/s])
         dadt_evo = hard.dadt(mt, mr, rads, norm=norm)
-
         # ---- Integrate evolution
         # to find times and redshifts at which binaries reach each separation
 
@@ -619,6 +668,11 @@ class Semi_Analytic_Model:
         #! ---------------------------------------------------------------- !#
 
         # ---- interpolate to target frequencies
+        # Combine the binary-evolution time, with the galaxy-merger time
+        # (M, Q, Z, S-1)
+        # rz = self.redz[np.newaxis, np.newaxis, :, np.newaxis]
+        # times_tot = times_evo[:, :, np.newaxis, :] + self._gmt_time[:, :, :, np.newaxis]
+        # redz_evo = utils.redz_after(times_tot, redz=rz)
 
         # convert from separations to rest-frame orbital frequencies
         # (M, Q, S)
@@ -628,13 +682,17 @@ class Semi_Analytic_Model:
 
         # (M, Q, Z, S)  ==>  (M*Q*Z, S)
         fobs_orb_evo, redz_evo = [tt.reshape(-1, steps+1) for tt in [fobs_orb_evo, redz_evo]]
+
+        # ---- interpolate to target frequencies
         # `ndinterp` interpolates over 1th dimension
+
+        # (M, Q, Z, S-1)  ==>  (M*Q*Z, S-1)
+        #fobs_orb_evo, redz_evo = [mm.reshape(-1, steps-1) for mm in [fobs_orb_evo[:, :, :, 1:], redz_evo]]
         # (M*Q*Z, X)
         redz_final = utils.ndinterp(fobs_orb, fobs_orb_evo, redz_evo, xlog=True, ylog=False)
 
-        # (M, Q, Z, X)  <===  (M*Q*Z, X)
+      # (M, Q, Z, X)  <===  (M*Q*Z, X)
         redz_final = redz_final.reshape(self.shape + (fobs_orb.size,))
-
         coal = (redz_final > 0.0)
         frst_orb = fobs_orb * (1.0 + redz_final)
         frst_orb[frst_orb < 0.0] = 0.0
@@ -693,6 +751,7 @@ class Semi_Analytic_Model:
             rz = self._redz_prime[..., np.newaxis] * np.ones(new_shape)
         else:
             rz = self.redz[np.newaxis, np.newaxis, :, np.newaxis] * np.ones(new_shape)
+        #rz = self._redz_prime[..., np.newaxis] * np.ones(new_shape)
         coal = (rz > 0.0)
 
         dc = cosmo.comoving_distance(rz[coal]).to('Mpc').value
@@ -706,7 +765,7 @@ class Semi_Analytic_Model:
         # (Z,) this is `(dVc/dz) * (dz/dt)` in units of [Mpc^3/s]
         cosmo_fact = 4 * np.pi * (SPLC/MPC) * np.square(dc) * (1.0 + rz[coal])
 
-        # broadcast to full shape, then take coalescing elements
+       # broadcast to full shape, then take coalescing elements
         # (M,) ==> (M, 1, 1, 1)
         mt = self.mtot[:, np.newaxis, np.newaxis, np.newaxis]
         risco = risco[:, np.newaxis, np.newaxis, np.newaxis]
@@ -717,7 +776,6 @@ class Semi_Analytic_Model:
 
         # Convert from observer-frame orbital freq, to rest-frame orbital freq
         sa = utils.kepler_sepa_from_freq(mt, fro)
-
         # (C,), hardening rate, negative values, units of [cm/sec]
         args = [mt, mr, sa]
         dadt = hard.dadt(*args)
@@ -734,6 +792,7 @@ class Semi_Analytic_Model:
         coal[coal] = coal[coal] & live
 
         dnum[coal] = (dens[..., np.newaxis] * np.ones(new_shape))[coal] * cosmo_fact[live] * tau[live]
+        #dnum[coal] = (dens[..., np.newaxis] * np.ones(new_shape))[coal] * cosmo_fact * tau
 
         return edges, dnum, rz
 
@@ -846,13 +905,28 @@ class Semi_Analytic_Model:
 
         return edges, dnum, redz_final
 
-    def gwb_new(self, fobs_gw_edges, hard=holo.hardening.Hard_GW(), realize=100):
+    def gwb_new(self, fobs_gw_edges, hard=holo.hardening.Hard_GW(), realize=100,
+                enforce_physical_hard_params=False):
         """Calculate GWB using new cython implementation, 10x faster!
         """
         from . import sam_cyutils
 
-        assert isinstance(hard, (holo.hardening.Fixed_Time_2PL_SAM, holo.hardening.Hard_GW))
+        #assert isinstance(hard, (holo.hardening.Fixed_Time_2PL_SAM, holo.hardening.Hard_GW))
+        if not isinstance(hard, (holo.hardening.Fixed_Time_2PL_SAM, 
+                                 holo.hardening.FixedOuterTime_InnerPL_SAM, 
+                                 holo.hardening.Hard_GW)):
+            err = (
+                "`sam_cyutils` methods only work with `Fixed_Time_2PL_SAM`, "
+                "`FixedOuterTime_InnerPL_SAM`, or `Hard_GW` hardening models!  "
+                "Use `gwb_only` for alternative classes!"
+            )
+            self._log.exception(err)
+            raise ValueError(err)
 
+        # check whether hardening params are physical
+        # (only implemented for FixedOuterTime_InnerPL_SAM hardening model)
+        self._check_physical_hard_params(hard, fobs_gw_edges, enforce_physical_hard_params)
+            
         fobs_gw_cents = kale.utils.midpoints(fobs_gw_edges)
 
         # convert to orbital-frequency (from GW-frequency)
@@ -870,7 +944,7 @@ class Semi_Analytic_Model:
 
         # ---- Get the GWB spectrum from number of binaries over grid
 
-        gwb = holo.gravwaves._gws_from_number_grid_integrated_redz(edges, redz_final, number, realize)
+        gwb = holo.gravwaves._gws_from_number_grid_integrated_redz(edges, redz_final, number, realize, dnum=diff_num)
 
         return gwb
 
@@ -892,7 +966,7 @@ class Semi_Analytic_Model:
 
         # ---- Get the GWB spectrum from number of binaries over grid
 
-        gwb = holo.gravwaves._gws_from_number_grid_integrated_redz(edges, redz_final, number, realize)
+        gwb = holo.gravwaves._gws_from_number_grid_integrated_redz(edges, redz_final, number, realize, dnum=dnum)
 
         return gwb
 
@@ -908,6 +982,11 @@ class Semi_Analytic_Model:
         """
         redz = self.redz[np.newaxis, np.newaxis, :]
         mstar_pri, mstar_rat, mstar_tot, redz = self.mass_stellar()
+        # mstar_pri, mstar_tot = self.mass_stellar()
+        # # q = m2 / m1
+        # mstar_rat = mstar_tot / mstar_pri
+        # # M = m1 + m2
+        # mstar_tot = mstar_pri + mstar_tot
 
         # default to using `redz_prime` values if a GMT instance is stored
         if redz_prime is None:
@@ -918,7 +997,12 @@ class Semi_Analytic_Model:
             raise AttributeError(err)
 
         rz = self.redz
+        #rz = rz[np.newaxis, np.newaxis, :]
         if redz_prime:
+            #args = [mstar_pri[..., np.newaxis], mstar_rat[..., np.newaxis], mstar_tot[..., np.newaxis], rz]
+            # Convert to shape (M, Q, Z)
+            #mstar_pri, mstar_rat, mstar_tot, rz = np.broadcast_arrays(*args)
+
             gmt_mass = mstar_tot if GMT_USES_MTOT else mstar_pri
             rz, _ = self._gmt.zprime(gmt_mass, mstar_rat, rz)
             print(f"{self} :: {utils.stats(rz)=}")
@@ -931,7 +1015,8 @@ class Semi_Analytic_Model:
         gwb = holo.gravwaves.gwb_ideal(fobs_gw, ndens, mt, mr, rz, dlog10=True, sum=sum)
         return gwb
 
-    def gwb(self, fobs_gw_edges, hard=holo.hardening.Hard_GW(), realize=100, loudest=1, params=False):
+    def gwb(self, fobs_gw_edges, hard=holo.hardening.Hard_GW(), realize=100, loudest=1, params=False,
+           enforce_physical_hard_params=False):
         """Calculate the (smooth/semi-analytic) GWB and CWs at the given observed GW-frequencies.
 
         Parameters
@@ -949,6 +1034,9 @@ class Semi_Analytic_Model:
             Number of loudest single sources to distinguish from the background.
         params : Boolean
             Whether or not to return astrophysical parameters of the binaries.
+        enforce_physical_hard_params : Boolean
+            If True and if hard is instance of FixedOuterTime_InnerPL_SAM, raise error
+            if hardening model params are not physical (default: False)
 
         Returns
         -------
@@ -965,18 +1053,24 @@ class Semi_Analytic_Model:
             final redshift, final comoving distance, final separation, final angular separation)
             for background sources at each frequency and realization,
             Returned only if params = True.
-
         """
         from . import sam_cyutils
 
-        if not isinstance(hard, (holo.hardening.Fixed_Time_2PL_SAM, holo.hardening.Hard_GW)):
+        if not isinstance(hard, (holo.hardening.Fixed_Time_2PL_SAM, 
+                                 holo.hardening.FixedOuterTime_InnerPL_SAM, 
+                                 holo.hardening.Hard_GW)):
             err = (
-                "`sam_cyutils` methods only work with `Fixed_Time_2PL_SAM` or `Hard_GW` hardening models!  "
+                "`sam_cyutils` methods only work with `Fixed_Time_2PL_SAM`, "
+                "`FixedOuterTime_InnerPL_SAM`, or `Hard_GW` hardening models!  "
                 "Use `gwb_only` for alternative classes!"
             )
             self._log.exception(err)
             raise ValueError(err)
 
+        # check whether hardening params are physical
+        # (only implemented for FixedOuterTime_InnerPL_SAM hardening model)
+        self._check_physical_hard_params(hard, fobs_gw_edges, enforce_physical_hard_params)
+                
         fobs_gw_cents = kale.utils.midpoints(fobs_gw_edges)
 
         # convert to orbital-frequency (from GW-frequency)
@@ -995,7 +1089,8 @@ class Semi_Analytic_Model:
         # ---- Get the Single Source and GWB spectrum from number of binaries over grid
 
         ret_vals = single_sources.ss_gws_redz(edges, redz_final, number,
-                                              realize=realize, loudest=loudest, params=params)
+                                              realize=realize, loudest=loudest, params=params,
+                                              dnum=diff_num)
 
         hc_ss = ret_vals[0]
         hc_bg = ret_vals[1]
@@ -1083,7 +1178,8 @@ class Semi_Analytic_Model:
         fisco_rst = utils.kepler_freq_from_sepa(mt, risco)
         fisco = fisco_rst / (1.0 + redz_final)
 
-        dc = cosmo.z_to_dcom(redz_final)
+        dc = np.ones_like(redz_final) * np.nan
+        dc[valid] = cosmo.z_to_dcom(redz_final[valid])
         hs = utils.gw_strain_source(mc, dc, fisco_rst)
         dadt = utils.gw_hardening_rate_dadt(m1, m2, risco)
         dfdt, _ = utils.dfdt_from_dadt(dadt, risco, mtot=mt, frst_orb=fisco_rst)
@@ -1131,33 +1227,56 @@ class Semi_Analytic_Model:
         integ = 0.5 * (integ[:, :-1, :] + integ[:, 1:, :]) * dq[np.newaxis, :, np.newaxis]
 
         return integ
-
-    def _ndens_gal(self, mass_gal, mrat_gal, redz):
+    def _ndens_gal(self, mass_gal, mrat_gal, redz, vdisp=None):
         if GNDF_USES_MTOT or GPF_USES_MTOT or GMT_USES_MTOT:
             self._log.warning("{self.__class__}._ndens_gal assumes that primary mass is used for GNDF, GPF and GMT!")
-
+            
         # NOTE: dlog10(M_1) / dlog10(M) = (M/M_1) * (dM_1/dM) = 1
-        nd = self._gndf(mass_gal, redz) * self._gpf(mass_gal, mrat_gal, redz)
+        if 'vdf' in self._gndf._PROPERTIES:
+            if vdisp is not None:
+                nd = self._gndf(vdisp, redz) * self._gpf(mass_gal, mrat_gal, redz)
+            else: 
+                raise ValueError('If using a VDF, must provide `vdisp`.')
+        else:
+            nd = self._gndf(mass_gal, redz) * self._gpf(mass_gal, mrat_gal, redz)
         nd = nd * cosmo.dtdz(redz) / self._gmt(mass_gal, mrat_gal, redz)
         return nd
 
-    def _ndens_mbh(self, mass_gal, mrat_gal, redz):
+    def _ndens_mbh(self, mass_gal, mrat_gal, redz, vdisp=None, vdisp_rat=None):
         if GNDF_USES_MTOT or GPF_USES_MTOT or GMT_USES_MTOT:
             self._log.warning("{self.__class__}._ndens_mbh assumes that primary mass is used for GNDF, GPF and GMT!")
-
-        # this is  d^3 n / [dlog10(M_gal-pri) dq_gal dz]
-        nd_gal = self._ndens_gal(mass_gal, mrat_gal, redz)
-
-        mplaw = self._relation._mplaw
-        dqbh_dqgal = mplaw * np.power(mrat_gal, mplaw - 1.0)
-
-        dmstar_dmbh__pri = self._relation.dmstar_dmbh(mass_gal)   # [unitless]
-        mbh_pri = self._relation.mbh_from_mstar(mass_gal, scatter=False)
-        mbh_sec = self._relation.mbh_from_mstar(mass_gal * mrat_gal, scatter=False)
-        mbh = mbh_pri + mbh_sec
-        mrat_mbh = mbh_sec / mbh_pri
-
-        dlm_dlm = (mbh / mass_gal) * dmstar_dmbh__pri / (1.0 + mrat_mbh)
+        
+        if 'vdf' in self._gndf._PROPERTIES:
+            if all(vdisp,vdisp_rat) is not None:
+                nd_gal = self._ndens_gal(mass_gal, mrat_gal, redz, vdisp)
+                
+                mstar_plaw = self._relation._mstar_sigma._alpha
+                dqbh_dqgal = self._relation.mplaw * mstar_plaw * np.power(mrat_gal, self._relation.mplaw * mstar_plaw - 1.0)
+                
+                dvdisp_dmbh__pri = self._relation.dsigma_dmbh(vdisp,redz=redz)
+                mbh_pri = self._relation.mbh_from_vdisp(vdisp, scatter=False)
+                mbh_sec = self._relation.mbh_from_vdisp(vdisp * vdisp_rat, scatter=False)
+                mbh = mbh_pri + mbh_sec
+                mrat_mbh = mbh_sec / mbh_pri
+                
+                dlm_dlm = (mbh / vdisp) * dvdisp_dmbh__pri / (1.0 + mrat_mbh)
+            else: 
+                raise ValueError('If using a VDF, must provide `vel_disp` and `vel_disp_rat`.')
+        else:
+            # this is  d^3 n / [dlog10(M_gal-pri) dq_gal dz]
+            nd_gal = self._ndens_gal(mass_gal, mrat_gal, redz)
+            
+            mplaw = self._mmbulge._mplaw * (1.0 + redz)**self._mmbulge._zplaw_slope
+            dqbh_dqgal = mplaw * np.power(mrat_gal, mplaw - 1.0)
+    
+            dmstar_dmbh__pri = self._mmbulge.dmstar_dmbh(mass_gal)   # [unitless]
+            mbh_pri = self._mmbulge.mbh_from_mstar(mass_gal, scatter=False)
+            mbh_sec = self._mmbulge.mbh_from_mstar(mass_gal * mrat_gal, scatter=False)
+            mbh = mbh_pri + mbh_sec
+            mrat_mbh = mbh_sec / mbh_pri
+    
+            dlm_dlm = (mbh / mass_gal) * dmstar_dmbh__pri / (1.0 + mrat_mbh)
+        
         dens = nd_gal * dlm_dlm / dqbh_dqgal
         return dens
 
@@ -1172,7 +1291,70 @@ class Semi_Analytic_Model:
             integ = integ.sum()
         return integ
 
+    def _check_physical_hard_params(self, hard, freq_edges, enforce):
+        """
+        Check whether hardening model parameters are physical using `hard._params_allowed`.
 
+        Raises an error if enforce=True or a warning otherwise. Implemented only for 
+        FixedOuterTime_InnerPL_SAM hardening method.
+        
+        Parameters
+        ----------
+        hard : `_Hardening` subclass instance
+        enforce : bool
+
+        Returns
+        -------
+        none.
+        """
+        
+        if enforce:
+            if isinstance(hard, holo.hardening.FixedOuterTime_InnerPL_SAM):
+                if (hard._fobs_min) is None or (hard._fobs_min > freq_edges.min()):
+                    err = (
+                        f"Hardening model has invalid _fobs_min={hard._fobs_min}!" 
+                        f"Must be <= {freq_edges.min()}"
+                    )
+                    log.error(err)
+                    raise ValueError(err)
+                if np.any(hard._params_allowed==False):
+                    err = f"Invalid hardening model!"
+                    log.error(err)
+                    raise ValueError(err)
+            else:
+                log.warning(
+                    f"Enforcement of physical hardening params not implemented for "
+                    f"hardening model type {hard.__class__.__name__}."
+                )
+        else:
+            if isinstance(hard, holo.hardening.FixedOuterTime_InnerPL_SAM):
+                if hard._fobs_min is None or hard._fobs_min > freq_edges.min():
+                    warn = (
+                        f"Hardening model has invalid _fobs_min={hard._fobs_min}! "
+                        f"Must be <= {freq_edges.min()}. "
+                        f"This model should not be used for GWB calculations!"
+                    )
+                    log.warning(warn)
+                if np.any(hard._params_allowed==False):
+                    log.warning(
+                        "Invalid hardening params, but enforce_physical_hard_params=False. "
+                        "This model should not be used for GWB calculations!"
+                    )
+            else:
+                log.warning(
+                    f"Check for physical hardening params not implemented for "
+                    f"hardening model type {hard.__class__.__name__}."
+                )
+                pass
+
+    @utils.deprecated_fail("`dynamic_binary_number_at_fobs` or `sam_cyutils.dynamic_binary_number_at_fobs`")
+    def dynamic_binary_number(self, *args, **kwargs):
+        pass
+
+    @utils.deprecated_fail("`gwb_new`")
+    def new_gwb(self, *args, **kwargs):
+        pass
+            
 # ===========================================
 # ====    Evolution & Utility Methods    ====
 # ===========================================
@@ -1354,14 +1536,11 @@ def add_scatter_to_masses(mtot, mrat, dens, scatter, refine=4, log=None):
     """Add the given scatter to masses m1 and m2, for the given distribution of binaries.
 
     The procedure is as follows (see `dev-notebooks/sam-ndens-scatter.ipynb`):
-
-    * (1) The density is first interpolated to a uniform, regular grid in (m1, m2) space.  A 2nd
-          order interpolant is used first.  A 0th-order interpolant is used to fill-in bad values.
+    * (1) The density is first interpolated to a uniform, regular grid in (m1, m2) space.
+          A 2nd-order interpolant is used first.  A 0th-order interpolant is used to fill-in bad values.
           In-between, a 1st-order interpolant is used if `linear_interp_backup` is True.
-
-    * (2) The density distribution is convolved with a smoothing function along each axis (m1, m2)
-          to account for scatter.
-
+    * (2) The density distribution is convolved with a smoothing function along each axis (m1, m2) to
+          account for scatter.
     * (3) The new density distribution is interpolated back to the original (mtot, mrat) grid.
 
     Parameters
@@ -1373,7 +1552,7 @@ def add_scatter_to_masses(mtot, mrat, dens, scatter, refine=4, log=None):
     dens : (M, Q) ndarray
         Density of binaries over the given mtot and mrat domain.
     scatter : float
-        Amount of scatter in the M-MBulge relationship, in dex (i.e. over log10 of masses).
+        Amount of scatter in the M-host relationship, in dex (i.e. over log10 of masses).
     refine : int,
         The increased density of grid-points used in the intermediate (m1, m2) domain, in step (1).
     linear_interp_backup : bool,
@@ -1394,7 +1573,6 @@ def add_scatter_to_masses(mtot, mrat, dens, scatter, refine=4, log=None):
 
     assert np.ndim(dens) == 3
     assert np.shape(dens)[:2] == (mtot.size, mrat.size)
-    dist = sp.stats.norm(loc=0.0, scale=scatter)
     output = np.zeros_like(dens)
 
     # Get the primary and secondary masses corresponding to these total-mass and mass-ratios
@@ -1415,28 +1593,55 @@ def add_scatter_to_masses(mtot, mrat, dens, scatter, refine=4, log=None):
 
     # Interpolate from irregular m1m2 space (based on mtmr space), into regular m1m2 grid
     numz = np.shape(dens)[2]
-    dlay = None
-    weights = utils._get_rolled_weights(mgrid_log10, dist)
+    ngrid = mgrid_log10.size
+    points = np.column_stack(m1m2_on_mtmr_grid)                      # (M*Q, 2)
+    # Binaries are stored ordered (m1 >= m2).  The scatter acts on the *unordered* pair, so the m2 > m1 half
+    # of the regular grid holds the mirror image f(m2, m1); after smoothing, the m1 >= m2 half is the
+    # correctly folded result.  Evaluate the interpolant at (max, min) of each grid point.
+    gg1, gg2 = (gg.ravel() for gg in m1m2_grid)
+    xi = np.column_stack([np.maximum(gg1, gg2), np.minimum(gg1, gg2)])   # (G*G, 2)
+    scatter = np.broadcast_to(np.asarray(scatter, dtype=float), (numz,))
 
-    for ii in range(numz):
-        dens_redz = dens[:, :, ii]
-        if dlay is None:
-            points = m1m2_on_mtmr_grid
-        else:
-            points = dlay
-        interp = sp.interpolate.CloughTocher2DInterpolator(points, dens_redz.flatten())
-        m1m2_dens = interp(tuple(m1m2_grid))
-        if dlay is None:
-            dlay = interp.tri
+    # PERF: geometry is identical for every redshift, so build it once:
+    #   * one Delaunay triangulation (shared by all CloughTocher interpolants),
+    #   * one nearest-neighbour lookup for every regular-grid point (used only where needed),
+    #   * one back-interpolation (RegularGridInterpolator accepts trailing value dimensions).
+    tri = sp.spatial.Delaunay(points)
+    _, nn_idx = sp.spatial.cKDTree(points).query(xi)
+    # The smoothing must act on the density per d(log10 m1) d(log10 m2).  `dens` is per d(log10 M) dq, and
+    #     |d(log10 M, q) / d(log10 m1, log10 m2)| = q ln(10),
+    # so multiply by q ln(10) here and divide it back out at the end.
+    jac = (mrat * np.log(10.0))[np.newaxis, :, np.newaxis]           # (1, Q, 1)
+    vals_all = (dens * jac).reshape(-1, numz)                        # (M*Q, Z)
 
-        # Fill in problematic values with zeroth-order interpolant
+    # Scatter weights depend only on the scatter value; reuse them when the scatter is z-independent
+    weights_cache = {}
+
+    def _weights(sig):
+        key = float(sig)
+        if key not in weights_cache:
+            if key <= 0.0:
+                weights_cache[key] = np.eye(mgrid_log10.size)       # no scatter at this redshift
+            else:
+                weights_cache[key] = utils._get_rolled_weights(mgrid_log10, sp.stats.norm(loc=0.0, scale=key))
+        return weights_cache[key]
+
+    # Process redshifts in chunks to bound peak memory (each chunk holds G*G*zchunk doubles)
+    zchunk = max(1, int(5.0e6 // max(ngrid * ngrid, 1)))
+    for z0 in range(0, numz, zchunk):
+        zs = slice(z0, min(z0 + zchunk, numz))
+        vals = vals_all[:, zs]
+
+        # CloughTocher with multi-column values == one independent interpolant per column
+        interp = sp.interpolate.CloughTocher2DInterpolator(tri, vals)
+        m1m2_dens = interp(xi)                                        # (G*G, z)
+
+        # Fill in problematic values with zeroth-order (nearest-neighbour) interpolant
         bads = np.isnan(m1m2_dens) | (m1m2_dens < 0.0)
         log.debug(f"After interpolation, {utils.frac_str(bads)} bad values exist")
         if np.any(bads):
-            # temp = sp.interpolate.griddata(m1m2_on_mtmr_grid, dens.flatten(), tuple(m1m2_grid), method='nearest')
-            interp = sp.interpolate.NearestNDInterpolator(points, dens_redz.flatten())
-            temp = interp(tuple(m1m2_grid))
-            m1m2_dens[bads] = temp[bads]
+            rows, cols = np.nonzero(bads)
+            m1m2_dens[rows, cols] = vals[nn_idx[rows], cols]
             bads = np.isnan(m1m2_dens) | (m1m2_dens < 0.0)
             log.debug(f"After 0th order interpolation, {utils.frac_str(bads)} bad values exist")
             if np.any(bads):
@@ -1444,13 +1649,28 @@ def add_scatter_to_masses(mtot, mrat, dens, scatter, refine=4, log=None):
                 log.exception(err)
                 raise ValueError(err)
 
-        # Introduce scatter along both the 0th (primary) and 1th (secondary) axes
-        m1m2_dens = utils._scatter_with_weights(m1m2_dens, weights, axis=0)
-        m1m2_dens = utils._scatter_with_weights(m1m2_dens, weights, axis=1)
+        # (z, G, G): axis-1 is primary (m1), axis-2 is secondary (m2).
+        # Made contiguous so each z-slice is a C-ordered matrix: numpy < 2.3 does not use BLAS for strided
+        # matmul inputs and is ~30-100x slower on them.
+        m1m2_dens = np.ascontiguousarray(np.moveaxis(m1m2_dens.reshape(ngrid, ngrid, -1), -1, 0))
 
-        # Interpolate result back to mtmr grid
-        interp = sp.interpolate.RegularGridInterpolator((mgrid_log10, mgrid_log10), m1m2_dens)
-        m1m2_dens = interp(m1m2_on_mtmr_grid, method='linear').reshape(m1.shape)
-        output[:, :, ii] = m1m2_dens[...]
+        # Introduce scatter along both the primary and secondary axes:
+        #     new[k1, k2] = sum_{j1, j2} W[j1, k1] dens[j1, j2] W[j2, k2]  =  (W^T @ dens @ W)[k1, k2]
+        # NOTE: this is the convolution intended by `_scatter_with_weights(..., axis=0)` followed by
+        #       `axis=1` *after* the PR #173 einsum fix (BLAS matmul instead of einsum).
+        for jj, iz in enumerate(range(zs.start, zs.stop)):
+            ww = _weights(scatter[iz])
+            m1m2_dens[jj] = ww.T @ m1m2_dens[jj] @ ww
 
+        # Interpolate result back to mtmr grid, all redshifts of the chunk at once
+        interp = sp.interpolate.RegularGridInterpolator(
+            (mgrid_log10, mgrid_log10), np.moveaxis(m1m2_dens, 0, -1)
+        )
+        output[:, :, zs] = interp(points, method='linear').reshape(m1.shape + (-1,))
+
+    output /= jac
+    # redshifts with no scatter are returned unchanged (no interpolation round-trip)
+    no_scatter = (scatter <= 0.0)
+    output[:, :, no_scatter] = dens[:, :, no_scatter]
     return output
+

@@ -1,15 +1,5 @@
 """Semi-Analytic Model - Components
 
-This module provides the key building blocks for the holodeck SAMs.  In particular, the:
-
-* Galaxy Number Density Function (GNDF): number-density of galaxies as a function of either stellar mass or velocity dispersion.;
-* Galaxy Merger Rate (GMR) : rate of galaxy mergers per galaxy;
-* Galaxy Pair Fraction (GPF) : fraction of galaxy pairs, relative to all galaxies;
-* Galaxy Merger Time (GMT) : duration over which galaxy pairs are observable as pairs.
-
-For more information see the :mod:`holodeck.sams` module, or the :doc:`SAMs getting-started guide
-<../getting_started/index>`.
-
 
 References
 ----------
@@ -34,6 +24,7 @@ References
     Preferential Accretion onto the Secondary Black Hole Strengthens Gravitational-wave Signals
     https://ui.adsabs.harvard.edu/abs/2025ApJ...994..168C/abstract
 
+
 """
 
 import abc
@@ -43,9 +34,8 @@ import numpy as np
 import holodeck as holo
 from holodeck import cosmo, utils
 from holodeck.constants import GYR, MSOL, KMPERSEC
-from scipy.special import gamma
 from scipy.stats import norm as stnorm
-
+from scipy.special import gamma
 
 # ----    Galaxy Number Density Function    ----
 
@@ -53,26 +43,25 @@ from scipy.stats import norm as stnorm
 class _Galaxy_Number_Density_Function(abc.ABC):
     """Galaxy Number Density Function base-class.  Used to calculate number-density of galaxies.
     """
-
+    _PROPERTIES = []    #: list of property names to retrieve from population instances. 
+    
     @abc.abstractmethod
     def __init__(self, *args, **kwargs):
         return
 
     @abc.abstractmethod
-    def __call__(self, prop, redz):
-        """Return the number-density of galaxies at a given galaxy property X, either stellar mass or velocity dispersion, per log10 interval.
+    def __call__(self, mstar, redz):
+        """Return the number-density of galaxies at a given stellar mass, per log10 interval of stellar-mass.
 
-        i.e. Phi = dn / dlog10(X)
+        i.e. Phi = dn / dlog10(M)
 
         Parameters
         ----------
-        prop : scalar or ndarray
-            Galaxy property that goes into number density function.
-                * Galaxy stellar-mass in units of [grams] 
-                * Host-galaxy velocity dispersion in units of [cm/s]
+        mstar : scalar or ndarray
+            Galaxy stellar-mass in units of [grams]
         redz : scalar or ndarray
             Redshift.
-            
+
         Returns
         -------
         rv : scalar or ndarray
@@ -81,9 +70,12 @@ class _Galaxy_Number_Density_Function(abc.ABC):
         """
         return
 
-
-    def mbh_mass_func(self, mbh, redz, relation, scatter=None):
-        """Convert from the GNDF to a MBH mass function (number density), using a given Mbh-Host scaling relation.
+    def mbh_mass_func(self, mbh, redz, relation=None, mmbulge=None, scatter=None):
+        """
+        !!!!! DEPRICATED: use mbh_mass_func_conv instead !!!!!
+        This function is faster, but less accurate than mbh_mass_func_conv, scatter is not handled effectively.
+        
+        Convert from the GSMF to a MBH mass function (number density), using a given Mbh-Mbulge relation.
 
         Parameters
         ----------
@@ -105,6 +97,15 @@ class _Galaxy_Number_Density_Function(abc.ABC):
             Number density of MBHs, in units of [Mpc^-3]
 
         """
+        print('WARNING: mbh_mass_func is deprecated.  Use mbh_mass_func_conv instead.')
+        
+        if relation is None:
+            if mmbulge is not None:
+                relation = mmbulge
+                print('WARNING: `mmbulge` variable name is deprecated and being changed to `relation`.')
+            else:
+                raise ValueError("`relation` must be provided.")
+        
         if scatter in [None, True]:
             scatter = relation._scatter_dex
 
@@ -132,6 +133,89 @@ class _Galaxy_Number_Density_Function(abc.ABC):
 
         return ndens
 
+    def mbh_mass_func_conv(self, mbh, redz, relation=None, mmbulge=None, scatter=None):
+        """Convert from the GNDF to a MBH mass function (number density), using a given Mbh-host relation.
+        This version convolves the GNDF with the Mbh-host relation including scatter.
+        This will very minorly underestimate the number density at the high-mass end, but this is negligible for scatter_dex > 0.2
+
+        Parameters
+        ----------
+        mbh : array_like
+            Blackhole masses at which to evaluate the mass function.
+        redz : array_like
+            Redshift(s) at which to evaluate the mass function.
+        relation : `host_relations._MMBulge_Relation` or `host_relations._MSigma_Relation` subclass instance
+            Scaling relation between galaxy property and MBH masses.
+        scatter : None, bool, or float
+            Introduce scatter in masses.
+            * `None` or `True` : use the value from `relation._scatter_dex`
+            * `False` : do not introduce scatter
+            * float : introduce scatter with this amplitude (in dex)
+
+        Returns
+        -------
+        ndens : array_like
+            Number density of MBHs, in units of [Mpc^-3]
+
+        """
+        
+        if relation is None:
+            if mmbulge is not None:
+                relation = mmbulge
+                print('WARNING: `mmbulge` variable name is deprecated and being changed to `relation`.')
+            else:
+                raise ValueError("`relation` must be provided.")
+        
+        if scatter in [None, True]:
+            if 'mbulge' in relation._PROPERTIES:
+                scatter = relation._scatter_dex + relation._zplaw_scatter * np.log10(1.0 + redz)
+            elif 'vdisp' in relation._PROPERTIES:
+                scatter = relation._scatter_dex
+            else:
+                raise ValueError("Relation must be `mmbulge` or `msigma`.")
+                
+        if 'mbulge' in relation._PROPERTIES:
+            mstar = relation.mstar_from_mbh(mbh, redz=redz, scatter=False)
+            # This is `dn_star / dlog10(M_star)`
+            ndens = self(mstar, redz)    # units of  [1/Mpc^3]
+            
+            mstar_log10 = np.log10(mstar/MSOL)
+            mbh_log10 = np.log10(mbh/MSOL)
+    
+            bhmf_conv = np.zeros_like(mbh_log10)
+    
+            for i, logMbh in enumerate(mbh_log10):
+                    mamp_z = relation._mamp * (1.0 + redz)**relation._zplaw_amp
+                    mplaw_z = relation._mplaw * (1.0 + redz)**relation._zplaw_slope
+                    logMbh_mean = np.log10(mamp_z/MSOL) + mplaw_z * (mstar_log10 - 11.0)
+                    pdf = stnorm.pdf(logMbh, loc=logMbh_mean, scale=scatter)
+                    # bhmf_conv[i] = np.trapezoid(ndens * pdf, mstar_log10)
+                    dlogM = mstar_log10[1] - mstar_log10[0]
+                    bhmf_conv[i] = np.sum(ndens * pdf) * dlogM
+        
+        elif 'vdisp' in relation._PROPERTIES:
+        
+            vdisp = relation.vdisp_from_mbh(mbh, redz=redz, scatter=False)
+            # This is `dn_star / dsigma`
+            ndens = self(vdisp, redz)    # units of  [1/Mpc^3]
+            
+            vdisp = vdisp/KMPERSEC
+            mbh_log10 = np.log10(mbh/MSOL)
+            
+            bhmf_conv = np.zeros_like(mbh_log10)
+            
+            for i, logMbh in enumerate(mbh_log10):
+                    logMbh_mean = np.log10(relation._mamp/MSOL) + relation._sigma_plaw * np.log10(vdisp - relation._sigma_ref)
+                    pdf = stnorm.pdf(logMbh, loc=logMbh_mean, scale=scatter)
+                    # bhmf_conv[i] = np.trapezoid(ndens * pdf, vdisp)
+                    dsigma = vdisp[1] - vdisp[0]
+                    bhmf_conv[i] = np.sum(ndens * pdf) * dsigma
+                    
+        else:
+            raise ValueError("Relation must be `mmbulge` or `msigma`.")
+        
+        return bhmf_conv
+
 class GSMF_Schechter(_Galaxy_Number_Density_Function):
     r"""Single Schechter Function - Galaxy Stellar Mass Function.
 
@@ -140,6 +224,7 @@ class GSMF_Schechter(_Galaxy_Number_Density_Function):
     See: [Chen2019]_ Eq.9 and enclosing section.
 
     """
+    _PROPERTIES = ['gsmf']
 
     def __init__(self, phi0=-2.77, phiz=-0.27, mchar0_log10=11.24, mchar0=None, mcharz=0.0, alpha0=-1.24, alphaz=-0.03):
         mchar0, _ = utils._parse_val_log10_val_pars(
@@ -220,6 +305,7 @@ class _GSMF_Single_Schechter(_Galaxy_Number_Density_Function):
     of $[\mathrm{Mpc}^{-3} \, \mathrm{dex}^{-1}]$.
 
     """
+    _PROPERTIES = ['gsmf']
     
     def __init__(self, log10_phi_terms, log10_mstar_terms, alpha):
         r"""Initialize a Schechter function GSMF.
@@ -322,6 +408,7 @@ class GSMF_Double_Schechter(_Galaxy_Number_Density_Function):
         log10(M_star): [+10.767 ± 0.026,  +0.124 ± 0.045,  -0.033 ± 0.015].
 
     """
+    _PROPERTIES = ['gsmf']
 
     def __init__(
         self,
@@ -356,11 +443,12 @@ class GSMF_Double_Schechter(_Galaxy_Number_Density_Function):
 class VDF_Modified_Schechter(_Galaxy_Number_Density_Function):
     r"""Modified Schechter Function - Velocity Dispersion Function.
 
-    This is density per unit interval of velocity dispersion, i.e. $\Phi = dn / d\log_{10}(\sigma)$
+    This is density per unit interval of velocity dispersion, i.e. $\Phi = dn / d(\sigma)$
 
     See: [Taylor2022]_ Eq.2 and enclosing section, [Bernardi2010]_ Table B4, and [Taylor2022]_ Table 2.
 
     """
+    _PROPERTIES = ['vdf']
     def __init__(self, phistar0=24.736*1e-2, phistar1=11*1e-3, sigstar0 =140.96*KMPERSEC, sigstar1=156*KMPERSEC, alpha0=0.07, alpha1=0.8, beta0=2.22, beta1=2.19):
         
         self._phistar0 = phistar0         # 24.736  +/- [-8.376, +8.376] [1/(10^2 Mpc^3)], Bernardi 2010
@@ -389,8 +477,8 @@ class VDF_Modified_Schechter(_Galaxy_Number_Density_Function):
         Returns
         -------
         rv : scalar or ndarray
-            Number-density of galaxies per log-10 interval of velocity dispersion in units of [Mpc^-3]
-            i.e.  ``Phi = dn / d\\log_{10}(\sigma)``
+            Number-density of galaxies per interval of velocity dispersion in units of [Mpc^-3]
+            i.e.  ``Phi = dn / d(\sigma)``
 
         """
         phistar, sigstar, alpha, beta = self._vdf_params(redz)
@@ -400,7 +488,11 @@ class VDF_Modified_Schechter(_Galaxy_Number_Density_Function):
         return rv
 
     def _vdf_params(self, redz):
+        r"""Evaluate the VDF parameters at the given redshift(s).
+        """
         return [np.where(redz < self._zbound,param[0],param[1]) for param in [[self._phistar0,self._phistar1], [self._sigstar0,self._sigstar1], [self._alpha0,self._alpha1], [self._beta0,self._beta1]]]
+
+
 
 # ----    Galaxy Merger Rate    ----
 
@@ -450,56 +542,6 @@ class _Galaxy_Merger_Rate(abc.ABC):
         """
         return
 
-class GMR_SDSS(_Galaxy_Merger_Rate):
-    """Galaxy Merger Rate - based on pair fractions from SDSS and merger timescale from EMERGE [O'Leary2021].
-
-    See [Comerford2025]_, Equation 3.
-
-    """
-    def __init__(
-        self,
-
-        fpairz=None
-        
-    ):
-
-        
-        norm0 = 0.04      # +0.04   Merger rate at z~0 [1/Gyr]
-        
-        if fpairz is None:
-            fpairz = 0.8      # +0.8 ± 0.2   Redshift evolution of pair fraction
-        
-        tobsz = -1      # -1.0   Redshift evolution of galaxy merger timescale
-
-        self._norm0 = norm0 / GYR
-        self._fpairz = fpairz
-        self._tobsz = tobsz
-        return
-
-    def __call__(self, mtot, mrat, redz):
-        """Return the galaxy merger rate for the given parameters.
-
-        Parameters
-        ----------
-        mtot : (N,) array_like[scalar]
-            Total mass of the system, units of [grams].
-        mrat : (N,) array_like[scalar]
-            Mass ratio of each binary.
-        redz : (N,) array_like[scalar]
-            Redshifts of each binary.
-
-        Returns
-        -------
-        rate : array_like
-            Merger rate in [1/sec].
-
-        """
-        norm = self._norm0
-        redz_evol = self._fpairz - self._tobsz
-
-        rate = norm / mrat * (1+redz)**redz_evol
-        
-        return rate
 
 class GMR_Power_Law(_Galaxy_Merger_Rate):
     """Galaxy Merger Rate - based on multiple power-laws.
@@ -664,6 +706,57 @@ class GMR_Illustris(GMR_Power_Law):
         qgamma = self._qgamma0 * np.power(1.0 + redz, self._qgammaz)
         qgamma = qgamma + self._qgammam * np.log10(mtot/self._mref)
         return qgamma
+
+class GMR_SDSS(_Galaxy_Merger_Rate):
+    """Galaxy Merger Rate - based on pair fractions from SDSS and merger timescale from EMERGE [O'Leary2021].
+
+    See [Comerford2025]_, Equation 3.
+
+    """
+    def __init__(
+        self,
+
+        fpairz=None
+        
+    ):
+
+        
+        norm0 = 0.04      # +0.04   Merger rate at z~0 [1/Gyr]
+        
+        if fpairz is None:
+            fpairz = 0.8      # +0.8 ± 0.2   Redshift evolution of pair fraction
+        
+        tobsz = -1      # -1.0   Redshift evolution of galaxy merger timescale
+
+        self._norm0 = norm0 / GYR
+        self._fpairz = fpairz
+        self._tobsz = tobsz
+        return
+
+    def __call__(self, mtot, mrat, redz):
+        """Return the galaxy merger rate for the given parameters.
+
+        Parameters
+        ----------
+        mtot : (N,) array_like[scalar]
+            Total mass of the system, units of [grams].
+        mrat : (N,) array_like[scalar]
+            Mass ratio of each binary.
+        redz : (N,) array_like[scalar]
+            Redshifts of each binary.
+
+        Returns
+        -------
+        rate : array_like
+            Merger rate in [1/sec].
+
+        """
+        norm = self._norm0
+        redz_evol = self._fpairz - self._tobsz
+
+        rate = norm / mrat * (1+redz)**redz_evol
+        
+        return rate
 
 
 # ----    Galaxy Pair Fraction    ----
