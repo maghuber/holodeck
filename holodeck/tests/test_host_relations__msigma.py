@@ -32,8 +32,8 @@ def mstar_redz(size=9):
     redz = np.random.uniform(0.0, 10.0, size)
     return mstar, redz
 
-def _check_any_msigma_relation_with_sigma(msigma, vdisp, redz):
-    print(f"{__file__}:_check_any_msigma_relation_with_sigma() - {msigma}")
+def _check_any_msigma_relation_with_vdisp(msigma, vdisp, redz):
+    print(f"{__file__}:_check_any_msigma_relation_with_vdisp() - {msigma}")
 
     # get black-hole masses
     mbh = msigma.mbh_from_vdisp(vdisp, redz=redz, scatter=False)
@@ -286,7 +286,7 @@ def check_mass_reset(msigma_relation, truth_func):
     pop.modify(mod_MM2013)
     mass = pop.mass
 
-    truth = truth_func(pop.mbulge)
+    truth = truth_func(pop.vdisp)
     print(f"Modified masses: {holo.utils.stats(mass/MSOL)}")
     print(f"Expected masses: {holo.utils.stats(truth/MSOL)}")
     assert np.allclose(mass, truth), "Modified masses do not match true values from M-Sigma relation!"

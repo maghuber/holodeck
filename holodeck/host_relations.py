@@ -1195,7 +1195,7 @@ class _MSigma_Relation(_BH_Host_Relation):
         return
 
     @abc.abstractmethod
-    def vdisp_from_mbh(self, mbh, redz, scatter):
+    def vdisp_from_mbh(self, mbh, redz=None, scatter=None):
         """Convert from black-hole mass to velocity dispersion.
 
         Arguments
@@ -1258,7 +1258,7 @@ class MSigma_Standard(_MSigma_Relation):
         vdisp = host['vdisp']    # shape (N, 2)
         return self.mbh_from_vdisp(vdisp, scatter=scatter)
 
-    def mbh_from_vdisp(self, vdisp, scatter):
+    def mbh_from_vdisp(self, vdisp, redz=None, scatter=None):
         """Convert from host galaxy stellar velocity dispersion to black-hole mass.
 
         Parameters
@@ -1279,7 +1279,7 @@ class MSigma_Standard(_MSigma_Relation):
         mbh = _log10_relation(vdisp, self._mamp, self._sigma_plaw, scatter_dex, x0=self._sigma_ref)
         return mbh
 
-    def vdisp_from_mbh(self, mbh, redz, scatter):
+    def vdisp_from_mbh(self, mbh, redz=None, scatter=None):
         """Convert from black-hole mass to host galaxy stellar velocity dispersion.
 
         Parameters
